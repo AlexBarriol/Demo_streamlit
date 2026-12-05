@@ -148,8 +148,12 @@ for (i in 1:n_our)
 bike <- read.csv("bike_summary_2020_2025.csv")
 bike$date <- as.Date(bike$date) # "2025-01-01" becomes a real date (for the compare dates part)
 bike$month_name <- month.abb[bike$month] # 1 -> "Jan", 2 -> "Feb", ...
-bike$commute <- bike$hour %in% c(7, 8, 9, 17, 18, 19) # TRUE if the hour is a commute hour
+bike$commute <- bike$hour %in% c(7, 8, 9, 17, 18, 19) &
+  !(bike$weekday %in% c("Saturday", "Sunday")) # TRUE for a commute hour on a weekday (Mon-Fri)
 week_days <- c("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+# readable names for the graph title (measure_names["daily"] gives "Average daily rentals")
+measure_names <- c(daily = "Average daily rentals", duration = "Average duration (min)",
+  distance = "Average distance (km)", commute = "Commute-hour share (%)")
 
 # keep only the rows chosen with the filters
 bike_filter <- function(years, months, days, hours)
@@ -218,6 +222,63 @@ sum_by <- function(data, column, values)
 }
 
 # end of the code for tab4
+
+# beginning of our code for tab5 (Data 2)
+air <- read.csv("seoul_pollution_wide.csv", fileEncoding = "UTF-8") # one line per station
+stations <- read.csv("stations.csv", fileEncoding = "UTF-8") # Korean name -> English name
+air$name <- stations$name[match(air$station, stations$station)] # English name of each station
+air$road <- grepl("-ro$|-daero$", air$name) # TRUE for a station next to a big road (ex: "Sinchon-ro")
+years <- 2020:2025
+# name shown in the menu = name used in the columns
+pollutants <- c("PM2.5 (µg/m³)" = "pm25", "PM10 (µg/m³)" = "pm10", "NO2 (ppm)" = "no2",
+  "O3 (ppm)" = "o3", "CO (ppm)" = "co", "SO2 (ppm)" = "so2")
+
+# the columns of one pollutant (ex: "pm25" -> "pm25_20200101", ..., "pm25_20251231")
+air_columns <- function(pollutant)
+{
+  columns <- names(air)[startsWith(names(air), paste0(pollutant, "_"))]
+  return(columns)
+}
+
+# one value per day for all of Seoul = mean of the 49 stations
+air_daily <- function(pollutant)
+{
+  columns <- air_columns(pollutant)
+  values <- colMeans(air[, columns]) # mean of each column (= each day)
+  dates <- as.Date(sub(paste0(pollutant, "_"), "", columns), "%Y%m%d") # "pm25_20200101" -> 2020-01-01
+  result <- data.frame(date = dates, value = values)
+  result$year <- as.numeric(format(dates, "%Y")) # 2020, ..., 2025
+  result$month <- as.numeric(format(dates, "%m")) # 1 = January, ..., 12 = December
+  result$day <- as.numeric(format(dates, "%u")) # 1 = Monday, ..., 7 = Sunday
+  return(result)
+}
+
+# mean of the values for each group (ex: column = "month", groups = 1:12 -> 12 means), like sum_by for the bikes
+mean_by <- function(data, column, groups)
+{
+  result <- numeric(length(groups))
+  for (i in 1:length(groups))
+  {
+    result[i] <- mean(data$value[data[[column]] == groups[i]])
+  }
+  return(result)
+}
+
+# name shown to the user (ex: "pm25" -> "PM2.5 (µg/m³)")
+pollutant_name <- function(pollutant)
+{
+  return(names(pollutants)[pollutants == pollutant])
+}
+
+# end of the code for tab5
+
+# beginning of our code for tab4, part 2: bikes and air pollution (it uses air_daily from tab5, so it comes after)
+daily_rentals <- aggregate(rental_count ~ date, data = bike, FUN = sum) # total rentals of each day
+bike_air <- merge(daily_rentals, air_daily("pm25"), by = "date") # one line per day: bikes and PM2.5 together
+names(bike_air)[names(bike_air) == "value"] <- "pm25" # clearer name for the PM2.5 column
+bike_air$period <- format(bike_air$date, "%Y-%m") # ex: "2024-01" = January 2024 (same month of the same year)
+Sys.setlocale("LC_TIME", "C") # month names in English on the date axis ("Jan", not "janv.")
+# end of the code for tab4, part 2
 
 ui <- navbarPage("TinyData",
 
@@ -487,117 +548,233 @@ ui <- navbarPage("TinyData",
   # ---------------- Tab 4 : Data 1 ----------------
   tabPanel("Data 1",
     h2("Data 1"),
-    tags$div(id = "data-top"),
-    h3("How does Ddareungyi usage change over time?"),
-    p("Seoul public bike rentals, 2020-2025, one line per hour for all of Seoul."),
-    sidebarLayout(
-      sidebarPanel(width = 3,
-        sliderInput("d1_year", "Years", 2020, 2025, c(2020, 2025), step = 1, sep = ""),
-        checkboxGroupInput(
-          "d1_month",
-          "Months",
-          month.abb,
-          month.abb,
-          inline = TRUE
-        ),
-        
-        fluidRow(
-          column(
-            6,
-            actionButton(
-              "month_all",
-              "Select all",
-              width = "100%"
-            )
+    h3("How do people use Ddareungyi, and do they ride less on polluted days ?"),
+    p("Data: Seoul public bike (Ddareungyi) rentals, 2020-2025, one line per hour for all of Seoul",
+      "(2,192 days, 52,586 lines). One rental = one bike taken by a user.",
+      "For each hour we have the number of rentals, the total duration (minutes) and the total distance (metres, shown in km).",
+      "22 hours are missing (most of them on 26-27 Aug 2020), so these days have slightly fewer rentals."),
+    tabsetPanel( # 4 sub-tabs inside Data 1
+
+      tabPanel("Explore",
+        sidebarLayout(
+          sidebarPanel(width = 3,
+            sliderInput("d1_year", "Years", 2020, 2025, c(2020, 2025), step = 1, sep = ""),
+            checkboxGroupInput(
+              "d1_month",
+              "Months",
+              month.abb,
+              month.abb,
+              inline = TRUE
+            ),
+      
+            fluidRow(
+              column(
+                6,
+                actionButton(
+                  "month_all",
+                  "Select all",
+                  width = "100%"
+                )
+              ),
+              column(
+                6,
+                actionButton(
+                  "month_none",
+                  "Clear all",
+                  width = "100%"
+                )
+              )
+            ),
+      
+            br(),
+      
+            checkboxGroupInput(
+              "d1_day",
+              "Weekdays",
+              week_days,
+              week_days,
+              inline = TRUE
+            ),
+      
+            fluidRow(
+              column(
+                6,
+                actionButton(
+                  "day_all",
+                  "Select all",
+                  width = "100%"
+                )
+              ),
+              column(
+                6,
+                actionButton(
+                  "day_none",
+                  "Clear all",
+                  width = "100%"
+                )
+              )
+            ),
+            sliderInput("d1_hour", "Hours", 0, 23, c(0, 23), step = 1),
+            radioButtons("d1_group",
+              "Group by",
+              c("Year" = "year", "Month" = "month", "Weekday" = "weekday", "Hour" = "hour")),
+            radioButtons("d1_measure", "Show in graph", c("Average daily rentals" = "daily",
+                "Average duration (min)" = "duration",
+                "Average distance (km)" = "distance",
+                "Commute-hour share (%)" = "commute")),
+            helpText("Commute hours: 07-09h and 17-19h, Monday to Friday only.",
+              "Share = commute rides / all rides of the selection.")
           ),
-          column(
-            6,
-            actionButton(
-              "month_none",
-              "Clear all",
-              width = "100%"
-            )
+          mainPanel(width = 9,
+            h4("Result for the selection"),
+            tableOutput("d1_total"),
+            plotOutput("d1_plot", height = "320px"),
+            tableOutput("d1_table")
           )
-        ),
-        
-        br(),
-        
-        checkboxGroupInput(
-          "d1_day",
-          "Weekdays",
-          week_days,
-          week_days,
-          inline = TRUE
-        ),
-        
-        fluidRow(
-          column(
-            6,
-            actionButton(
-              "day_all",
-              "Select all",
-              width = "100%"
-            )
-          ),
-          column(
-            6,
-            actionButton(
-              "day_none",
-              "Clear all",
-              width = "100%"
-            )
-          )
-        ),
-        sliderInput("d1_hour", "Hours", 0, 23, c(0, 23), step = 1),
-        radioButtons("d1_group",
-          "Group by",
-          c("Year" = "year", "Month" = "month", "Weekday" = "weekday", "Hour" = "hour")),
-        radioButtons("d1_measure", "Show in graph", c("Average daily rentals" = "daily",
-            "Average duration (min)" = "duration",
-            "Average distance (km)" = "distance",
-            "Commute-hour share (%)" = "commute")),
-        helpText("Commute hours: 07-09h and 17-19h.")
+        )
       ),
-      mainPanel(width = 9,
-        h4("Result for the selection"),
-        tableOutput("d1_total"),
-        plotOutput("d1_plot", height = "320px"),
-        tableOutput("d1_table")
+
+      tabPanel("Weekday vs weekend",
+        sidebarLayout(
+          sidebarPanel(width = 3, # filters only for the weekday / weekend graph
+            sliderInput("d1w_year", "Years", 2020, 2025, c(2020, 2025), step = 1, sep = ""),
+            checkboxGroupInput("d1w_month", "Months", month.abb, month.abb, inline = TRUE)
+          ),
+          mainPanel(width = 9,
+            h3("Weekday or weekend ?"),
+            p("Average rentals at each hour, on a weekday and on a weekend day. It uses the years and months chosen on the left."),
+            plotOutput("weekend_plot", height = "350px"),
+            hr(),
+            h3("Compare two dates"),
+            p("Rentals hour by hour for two days you choose (for example a weekday and a holiday)."),
+            fluidRow(
+              column(6,
+                dateInput("compare_date1", "Date 1", value = "2025-01-01", min = "2020-01-01", max = "2025-12-31")),
+              column(6,
+                dateInput("compare_date2", "Date 2", value = "2025-01-02", min = "2020-01-01", max = "2025-12-31"))
+            ),
+            plotOutput("compare_dates_plot", height = "350px")
+          )
+        )
+      ),
+
+      tabPanel("Pollution",
+        h3("Do people ride less on polluted days ?"),
+        p("Bike use depends strongly on the season (about 44,500 rentals a day in January, 135,000 in June), and air pollution too.",
+          "Here we put together the rentals of each day and the PM2.5 of the same day (mean of the 49 stations, from Data 2)."),
+        plotOutput("bike_air_month_plot", height = "450px"),
+        p("Mean of each month over 2020-2025. At first sight, the curves go in opposite directions: more PM2.5, fewer bikes.",
+          "But look at July and August: the air is clean, yet bike use drops (probably the heat and the rainy season).",
+          "And in March, the most polluted month, bike use is already rising.",
+          "Bikes seem to follow the season, not the pollution. The linear regression below checks it.",
+          "(With two axes, how close the curves look depends on the scales, so we only read the directions.)"),
+        h4("Linear regression: rentals explained by PM2.5"),
+        p("Each point is one day. The orange line is the linear regression, the straight line closest to all the points:",
+          "its slope says how many rentals we gain or lose when PM2.5 goes up by 1 µg/m³.",
+          "With \"Control for season\", each day is compared to the mean of its own month (same month, same year),",
+          "so the season cannot create the link."),
+        checkboxInput("d1_season", "Control for season", FALSE),
+        plotOutput("bike_air_plot", height = "450px"),
+        p("Without control, the slope is negative (-445): more pollution, fewer bikes. With the season controlled, it becomes positive (+562),",
+          "and it is positive every year from 2020 to 2025. So the season is a confounder: it changes both the pollution and the bike use.",
+          "We cannot say that pollution reduces bike use. Rain could explain the rest (it cleans the air and stops cyclists),",
+          "but we have no weather data to check it."),
+      ),
+
+      tabPanel("Conclusion",
+        h4("Conclusion"),
+        p("On weekdays, rentals peak at 8h (about 8,900) and 18h (about 11,600):",
+          "44 % of weekday rides start in commute hours. On weekends there is no peak, use grows slowly until 17h,",
+          "and rides are longer (27 min and 2.9 km, against 21 min and 2.4 km on weekdays).",
+          "So Ddareungyi is mainly a commute tool on weekdays and a leisure ride on weekends."),
+        p("Rentals almost doubled until 2023 (23.7 M to 44.9 M) and rides became shorter (about 31 to 21 minutes),",
+          "then rentals dropped in 2025 (37.4 M).",
+          "But the weekday commute-hour share kept growing every year (29 % in 2020 to 35 % in 2025):",
+          "the drop is smaller for commute trips than for the other rides."),
+        p("Air pollution does not explain bike use: fewer bikes on polluted days is mostly a season effect.",
+          "At the same season, more polluted days even have slightly more rentals (+562 per µg/m³ of PM2.5)."),
+        h4("Limits"),
+        p("We only have totals for all of Seoul, hour by hour: no stations, no users and no reason for each trip.",
+          "Commute hours are an approximation (a ride at 18h on a Tuesday can be a leisure ride).",
+          "2020 and 2021 were affected by COVID-19, and our data cannot explain the drop in 2025.",
+          "We have no weather data (rain, temperature), so other confounders remain: a regression shows a link, not a cause."),
       )
-    ),
-    hr(),
-    h3("Compare two dates"),
-    p("Rentals hour by hour for two days you choose (for example a weekday and a holiday)."),
-    fluidRow(
-      column(6,
-        dateInput("compare_date1", "Date 1", value = "2025-01-01", min = "2020-01-01", max = "2025-12-31")),
-      column(6,
-        dateInput("compare_date2", "Date 2", value = "2025-01-02", min = "2020-01-01", max = "2025-12-31"))
-    ),
-    plotOutput("compare_dates_plot", height = "350px"),
-    hr(),
-    h4("Why it matters"),
-    p("Rentals almost doubled from 2020 to 2023 (23.7 M to 44.9 M), while the average ride became shorter (about 31 to 21 minutes)",
-      "and a larger share of rides happened in commute hours (37 % to 42 %). Ddareungyi is moving from a leisure ride",
-      "to a short everyday trip, which matters for where and when bikes need to be available."),
-    h4("How it helps our next analysis"),
-    p("Usage depends strongly on the hour, weekday and season. When we link the bike data to other data",
-      "(air quality, satellite images or news), we should compare the same hour, weekday and month,",
-      "so these patterns are not mistaken for the effect we want to measure."),
-    tags$a(
-      "Go to top",
-      href = "#data-top",
-      style = "
-    color: #337ab7;
-    font-weight: 600;
-    display: inline-block;
-    margin-top: 20px;
-    margin-bottom: 30px;
-  "
     )
   ),
 
-  # ---------------- Tab 5 : AI ----------------
+  # ---------------- Tab 5 : Data 2 ----------------
+  tabPanel("Data 2",
+    h2("Data 2"),
+    h3("When and where is the air the most polluted in Seoul ?"),
+    p("Data: Seoul daily air pollution, 2020-2025, 49 measuring stations and 6 pollutants.",
+      "About 1 % of the values were missing: we filled them with the usual level of the station",
+      "plus the gap of the whole city that day."),
+    p("We focus mainly on PM2.5 (fine particles smaller than 2.5 micrometres), the most dangerous pollutant here:",
+      "the particles are so small that they go deep into the lungs, and the finest ones can even pass into the blood."),
+    sidebarLayout(
+      sidebarPanel(width = 3,
+        selectInput("d2_pollutant", "Pollutant", pollutants)
+      ),
+      mainPanel(width = 9,
+        tabsetPanel( # 4 sub-tabs inside Data 2
+
+          tabPanel("Overview",
+            h4("First look at the data"),
+            p("The value of each station on 1 January of each year (first 10 stations out of 49)."),
+            tableOutput("d2_preview"),
+            h4("Most and least polluted days"),
+            p("For each day, we take the mean of the 49 stations, then we keep the highest and the lowest day."),
+            tableOutput("d2_extremes")
+          ),
+
+          tabPanel("Time",
+            h4("Month by month"),
+            p("Mean of each month: one thin line per year, and the thick black line is the mean of the 6 years.",
+              "If the lines have the same shape, the season repeats every year."),
+            plotOutput("d2_month_plot", height = "380px"),
+            p("The worst season for PM2.5 is winter and early spring (January to March),",
+              "which can be explained by heating: most homes burn gas to stay warm, and part of the electricity comes from coal power plants.",
+              "In winter, the wind also brings pollution from China and Mongolia, where the air is very polluted."),
+            h4("Day of the week"),
+            p("Mean of each day of the week, from Monday to Sunday. The weekend is in orange."),
+            plotOutput("d2_weekday_plot", height = "320px"),
+            p("We can see that the PM2.5 level does not really depend on the day of the week: all the days are quite the same.",
+              "So it is not really related to home-to-work trips.")
+          ),
+
+          tabPanel("Location",
+            h4("Where is the air the most polluted ?"),
+            p("Mean of each station over the 6 years, from the cleanest (bottom) to the most polluted (top).",
+              "Stations next to a big road (\"-ro\" or \"-daero\") are in orange."),
+            plotOutput("d2_station_plot", height = "800px"),
+            h4("Do all neighbourhoods move together ?"),
+            p("The dataset contains 49 lines, one for each of the 49 pollution stations, and 13,152 columns, one per day and per pollutant.",
+              "There are 6 pollutants: PM2.5, PM10, NO2, O3, CO and SO2. The data goes from 2020 to 2025, the same years as the bike dataset.",
+              "So there are many more columns than lines: the data is high-dimensional."),
+            p("Correlation between two stations over the 2,192 days: 1 = they always go up and down together, 0 = no link."),
+            tableOutput("d2_correlation")
+          ),
+
+          tabPanel("Conclusion",
+            h4("Conclusion"),
+            p("PM2.5 pollution is mostly a winter and early spring problem. It could be explained by heating,",
+              "and also by the wind that comes from Mongolia and China."),
+            p("Over the week, PM2.5 does not change much. On the contrary, NO2 drops by 25 % on Sundays,",
+              "because it is directly related to traffic, which PM2.5 is not."),
+            p("For PM2.5, all the stations go up and down together (mean correlation of 0.94): the pollution of the whole city moves as one.",
+              "This is why in Data 1 we used the mean of all the stations: it represents the whole city very well."),
+            p("We cannot test and prove that in winter the wind brings pollution from China and Mongolia with our data,",
+              "but many articles talk about it, like ",
+              tags$a("this study on the sources of PM2.5 in Seoul (Cheong et al., 2024)",
+                href = "https://link.springer.com/article/10.1007/s11869-024-01584-5", target = "_blank"),
+              ".")
+          )
+        )
+      )
+    )
+  ),
+
+  # ---------------- Tab 6 : AI ----------------
   tabPanel("AI",
     h2("AI"),
     h4("Ethics statement"),
@@ -1223,7 +1400,7 @@ server <- function(input, output, session) {
 
   #tab4 by us
   
-  observeEvent(
+    observeEvent(
     input$month_all,
     {
       updateCheckboxGroupInput(
@@ -1291,7 +1468,7 @@ server <- function(input, output, session) {
       result <- bike_by_group(data, input$d1_group)
       values <- result[[input$d1_measure]] # result[["daily"]] is the same as result$daily
       barplot(values, names.arg = result$group, col = "steelblue",
-        main = paste(input$d1_measure, "by", input$d1_group))
+        main = paste(measure_names[input$d1_measure], "by", input$d1_group))
     }
   )
 
@@ -1319,7 +1496,167 @@ server <- function(input, output, session) {
     }
   )
 
+  output$weekend_plot <- renderPlot(
+    {
+      req(input$d1w_month) # at least one month must be checked
+      # all weekdays and all hours, only the years and months come from the filters of this sub-tab
+      data <- bike_filter(input$d1w_year, input$d1w_month, week_days, c(0, 23))
+      weekend <- data$weekday %in% c("Saturday", "Sunday") # TRUE for Saturday and Sunday
+      data_week <- data[!weekend, ]
+      data_end <- data[weekend, ]
+      # total for each hour divided by the number of days = average for one day
+      mean_week <- sum_by(data_week, "hour", 0:23) / length(unique(data_week$date))
+      mean_end <- sum_by(data_end, "hour", 0:23) / length(unique(data_end$date))
+      plot(0:23, mean_week, type = "b", lty = 1, col = "blue", ylim = range(c(mean_week, mean_end)),
+        xlab = "Hour", ylab = "Average rentals in one day", main = "Rentals by hour: weekday vs weekend")
+      lines(0:23, mean_end, type = "b", lty = 2, col = "orange")
+      legend("topleft", legend = c("Weekday (Mon-Fri)", "Weekend (Sat-Sun)"),
+        lty = c(1, 2), col = c("blue", "orange"))
+    }
+  )
+
+  output$bike_air_month_plot <- renderPlot(
+    {
+      month_pm25 <- tapply(bike_air$pm25, bike_air$month, mean) # 12 means, January to December
+      month_rentals <- tapply(bike_air$rental_count, bike_air$month, mean)
+      par(mar = c(5, 5, 3, 5)) # space on the right for the second axis
+      # 1. bikes, with the axis on the left
+      plot(1:12, month_rentals, type = "b", pch = 16, lwd = 2, col = "steelblue",
+        ylim = c(min(month_rentals), max(month_rentals) * 1.15), # space at the top for the legend
+        xaxt = "n", xlab = "Month", ylab = "Mean rentals in one day",
+        main = "Bikes and PM2.5, month by month (2020-2025)")
+      axis(1, at = 1:12, labels = month.abb) # Jan, Feb, ... instead of 1, 2, ...
+      # 2. PM2.5 on the same graph, with its own axis on the right
+      par(new = TRUE) # the next plot is drawn on top of the first one
+      plot(1:12, month_pm25, type = "b", pch = 16, lwd = 2, col = "orange",
+        ylim = c(min(month_pm25), max(month_pm25) * 1.15), axes = FALSE, xlab = "", ylab = "")
+      axis(4) # axis on the right side
+      mtext("Mean PM2.5 (µg/m³)", side = 4, line = 3) # name of the right axis
+      legend("top", legend = c("Bike rentals (left axis)", "PM2.5 (right axis)"), col = c("steelblue", "orange"),
+        lwd = 2, pch = 16, horiz = TRUE, bty = "n")
+    }
+  )
+
+  output$bike_air_plot <- renderPlot(
+    {
+      if (input$d1_season)
+      {
+        # gap between each day and the mean of its month (ave gives the mean of the month of each line)
+        x <- bike_air$pm25 - ave(bike_air$pm25, bike_air$period)
+        y <- bike_air$rental_count - ave(bike_air$rental_count, bike_air$period)
+        x_name <- "PM2.5 compared to the mean of its month (µg/m³)"
+        y_name <- "Rentals compared to the mean of its month"
+      }
+      else
+      {
+        x <- bike_air$pm25
+        y <- bike_air$rental_count
+        x_name <- "PM2.5 (µg/m³)"
+        y_name <- "Rentals in one day"
+      }
+      model <- lm(y ~ x) # linear regression: the straight line closest to all the points
+      slope <- coef(model)[2] # rentals gained (or lost) when PM2.5 goes up by 1
+      plot(x, y, pch = 16, col = adjustcolor("steelblue", 0.3), xlab = x_name, ylab = y_name,
+        main = paste("Slope =", round(slope), "rentals per 1 µg/m³ of PM2.5"))
+      abline(model, col = "orange", lwd = 3) # draw the regression line
+    }
+  )
+
   #end tab4
+
+  #tab5 by us
+
+  output$d2_preview <- renderTable(
+    {
+      days <- paste0(input$d2_pollutant, "_", years, "0101") # ex: "pm25_20200101", ..., "pm25_20250101"
+      result <- air[1:10, c("name", days)] # first 10 stations, 1 January of each year
+      for (i in 2:ncol(result))
+      {
+        result[, i] <- as.character(result[, i]) # 23 stays "23" and 0.0151 stays "0.0151"
+      }
+      names(result) <- c("Station", paste("1 Jan", years))
+      result
+    }
+  )
+
+  output$d2_extremes <- renderTable(
+    {
+      daily <- air_daily(input$d2_pollutant)
+      high <- daily[which.max(daily$value), ] # the line of the highest day
+      low <- daily[which.min(daily$value), ] # the line of the lowest day
+      result <- data.frame(
+        Day = c("Most polluted day", "Least polluted day"),
+        Date = as.character(c(high$date, low$date)),
+        Value = as.character(signif(c(high$value, low$value), 3)) # 3 significant digits: 95.4 or 0.0312
+      )
+      result
+    }
+  )
+
+  output$d2_month_plot <- renderPlot(
+    {
+      daily <- air_daily(input$d2_pollutant)
+      mean_all <- mean_by(daily, "month", 1:12) # mean of the 6 years
+      # one line of 12 monthly means for each year
+      values <- matrix(0, nrow = length(years), ncol = 12)
+      for (i in 1:length(years))
+      {
+        values[i, ] <- mean_by(daily[daily$year == years[i], ], "month", 1:12)
+      }
+      colors <- colorRampPalette(c("lightblue", "darkblue"))(length(years)) # light = 2020, dark = 2025
+      plot(1:12, mean_all, type = "l", lwd = 3, col = "black", ylim = c(min(values), max(values) * 1.3),
+        xaxt = "n", xlab = "Month", ylab = pollutant_name(input$d2_pollutant),
+        main = paste("Monthly mean of", pollutant_name(input$d2_pollutant)))
+      axis(1, at = 1:12, labels = month.abb) # Jan, Feb, ... instead of 1, 2, ...
+      for (i in 1:length(years))
+      {
+        lines(1:12, values[i, ], col = colors[i])
+      }
+      legend("top", legend = c("Mean", years), col = c("black", colors), lwd = c(3, rep(1, length(years))),
+        horiz = TRUE, bty = "n", cex = 0.9)
+    }
+  )
+
+  output$d2_weekday_plot <- renderPlot(
+    {
+      daily <- air_daily(input$d2_pollutant)
+      values <- mean_by(daily, "day", 1:7) # Monday to Sunday
+      barplot(values, names.arg = week_days, col = c(rep("steelblue", 5), "orange", "orange"),
+        ylab = pollutant_name(input$d2_pollutant),
+        main = paste("Mean of", pollutant_name(input$d2_pollutant), "by day of the week"))
+    }
+  )
+
+  output$d2_station_plot <- renderPlot(
+    {
+      columns <- air_columns(input$d2_pollutant)
+      means <- rowMeans(air[, columns]) # mean of each station (= each line) over the 6 years
+      o <- order(means) # from the cleanest to the most polluted
+      colors <- ifelse(air$road[o], "orange", "steelblue") # orange for the road stations
+      par(mar = c(5, 13, 3, 1)) # big left margin for the station names
+      barplot(means[o], names.arg = air$name[o], horiz = TRUE, las = 1, col = colors, cex.names = 0.85,
+        xlab = pollutant_name(input$d2_pollutant),
+        main = paste("Mean of", pollutant_name(input$d2_pollutant), "by station, 2020-2025"))
+      legend("bottomright", legend = c("Next to a big road", "Other station"), fill = c("orange", "steelblue"))
+    }
+  )
+
+  output$d2_correlation <- renderTable(
+    {
+      X <- as.matrix(air[, air_columns(input$d2_pollutant)]) # 49 stations x 2192 days
+      r <- cor(t(X)) # correlation between each pair of stations (49 x 49), t() puts the days in rows
+      pairs <- r[upper.tri(r)] # each pair only once (the table is symmetric)
+      low <- which(r == min(r), arr.ind = TRUE)[1, ] # row and column of the lowest correlation
+      result <- data.frame(
+        Measure = c("Mean correlation between two stations", "Lowest correlation between two stations"),
+        Value = as.character(round(c(mean(pairs), min(pairs)), 2)),
+        Stations = c("all 1,176 pairs", paste(air$name[low[1]], "and", air$name[low[2]]))
+      )
+      result
+    }
+  )
+
+  #end tab5
 
 
 
