@@ -65,6 +65,33 @@ draw_color <- function(values, name = "")
   title(name)
 }
 
+# beginning of our code for the PCA Explorer (computed once, when the app starts)
+cat_cols <- c(Boots = "#F4A3A8", Sandals = "#A8C66C", Shoes = "#74C9D4", Slippers = "#C9A0F5")
+
+variance <- pca$sdev^2 / sum(pca$sdev^2) # share of variance of each PC
+cum_var <- cumsum(variance)              # cumulative share of variance
+
+# average rebuild error of the 2,000 catalogue photos with K PCs (RMSE per pixel, 0-255 scale)
+# = the variance of the PCs we do not keep, so no photo has to be rebuilt
+n_shoes <- nrow(mX)
+remaining <- sum(pca$sdev^2) - cumsum(pca$sdev^2)
+cat_rmse <- sqrt(pmax(remaining[1:100], 0) * (n_shoes - 1) / n_shoes / 4096)
+
+# leave-one-out accuracy: each catalogue shoe is searched among the 1,999 others
+Ks_loo <- c(1, 2, 3, 5, 10, 15, 20, 30, 40, 50, 70, 100)
+loo_cache <- NULL # filled the first time someone opens "5. Choosing K"
+
+loo_accuracy <- function(K)
+{
+  S <- pca$x[, 1:K, drop = FALSE]
+  sq <- rowSums(S^2)
+  D <- outer(sq, sq, "+") - 2 * tcrossprod(S) # squared distances: |a - b|^2 = |a|^2 + |b|^2 - 2 a.b
+  diag(D) <- Inf                                # a shoe cannot match itself
+  prediction <- apply(D, 1, function(d) names(which.max(table(csv$category[order(d)[1:5]]))))
+  mean(prediction == csv$category)
+}
+# end of the code for the PCA Explorer
+
 shoe_search <- function(photo, K, id_excluded)
 {
   scores_photo <- as.numeric((photo - pca$center) %*% pca$rotation[, 1:K])
@@ -266,123 +293,89 @@ ui <- navbarPage("TinyData",
     )
   ),
 
-  # ---------------- Tab 2 : Explain PCA ----------------
+  # ---------------- Tab 2 : Explain PCA (PCA Explorer) ----------------
   tabPanel(
     "Explain PCA",
-    
-    tags$div(id = "pca-top"),
-    
-    h2("Explain PCA"),
-    
-    p(
-      "This tab shows how PCA represents the selected shoe and compares it with the catalogue."
-    ),
-    
-    sliderInput(
-      "K_tab2",
-      "Number of PCs (K)",
-      1, 100, 20
-    ),
-    
-    tags$div(
-      style = "margin-top: 10px; margin-bottom: 25px;",
-      
-      tags$a(
-        "Step 1",
-        href = "#step1",
-        class = "btn btn-default",
-        style = "margin-right: 8px;"
+    h2("PCA Explorer"),
+    p("How PCA turns the photo chosen in Shoe Search into K numbers, and how to choose K."),
+    sliderInput("K_tab2", "Number of PCs (K) used in this tab", 1, 100, 20, width = "420px"),
+    helpText("The Shoe Search tab has its own K slider."),
+
+    tabsetPanel(
+      id = "ex_tabs",
+      type = "pills",
+
+      tabPanel(
+        "1. Photo to scores",
+        br(),
+        p("PCA first removes the average shoe x̄. Each score is how much of one eigenshoe the photo contains:",
+          strong("score_k = v_k · (x − x̄)"), ". Blue = darker than the average shoe, red = brighter."),
+        plotOutput("ex_photo", height = "260px"),
+        h4("The K scores of your photo and of its best match"),
+        p("The search compares these numbers instead of the 4,096 pixels."),
+        plotOutput("ex_scores", height = "300px")
       ),
-      
-      tags$a(
-        "Step 2",
-        href = "#step2",
-        class = "btn btn-default",
-        style = "margin-right: 8px;"
+
+      tabPanel(
+        "2. Score map",
+        br(),
+        fluidRow(
+          column(2,
+            selectInput("pc_x", "x-axis", setNames(1:10, paste0("PC", 1:10)), 1),
+            selectInput("pc_y", "y-axis", setNames(1:10, paste0("PC", 1:10)), 2),
+            helpText("Move the mouse over a point to see the shoe.")
+          ),
+          column(7,
+            plotOutput("ex_map", height = "480px",
+              hover = hoverOpts("map_hover", delay = 80, delayType = "throttle"))
+          ),
+          column(3,
+            h4("Shoe under the mouse"),
+            plotOutput("ex_hover_photo", height = "220px"),
+            textOutput("ex_hover_text")
+          )
+        ),
+        p(strong("Note:"), "the search uses all K scores, not only the two PCs on this map.",
+          "Points that look close here can still be far apart on the other PCs,",
+          "so the top 5 (black circles) are not always the nearest points on this map.")
       ),
-      
-      tags$a(
-        "Step 3",
-        href = "#step3",
-        class = "btn btn-default",
-        style = "margin-right: 8px;"
+
+      tabPanel(
+        "3. Eigenshoes",
+        br(),
+        p("Each eigenshoe is one PC: its 4,096 loadings drawn as a 64 × 64 image (red = positive, blue = negative).",
+          "A dark shoe pixel in a blue area raises the score, and one in a red area lowers it."),
+        plotOutput("ex_eigen_grid", height = "330px"),
+        hr(),
+        sliderInput("pc_pick", "Look closer at one PC", 1, 50, 1, width = "420px"),
+        p("Average shoe moved by −2 and +2 standard deviations along this PC: what changes when only this score changes."),
+        plotOutput("ex_eigen_big", height = "280px")
       ),
-      
-      tags$a(
-        "Step 4",
-        href = "#step4",
-        class = "btn btn-default",
-        style = "margin-right: 8px;"
+
+      tabPanel(
+        "4. Rebuild",
+        br(),
+        p("The photo rebuilt from the average shoe and the first K eigenshoes:", strong("x̂ = x̄ + Σ score_k v_k"), "."),
+        plotOutput("ex_rebuild", height = "230px"),
+        h4("Rebuild error by K"),
+        p("RMSE per pixel (0–255). A catalogue photo follows the catalogue average.",
+          "A photo the PCA never saw (Upload, self-check) usually stays higher: the 2,000 catalogue shoes cannot describe it as well."),
+        plotOutput("ex_rebuild_err", height = "320px")
       ),
-      
-      tags$a(
-        "Step 5",
-        href = "#step5",
-        class = "btn btn-default",
-        style = "margin-right: 8px;"
-      ),
-      
-      tags$a(
-        "Step 6",
-        href = "#step6",
-        class = "btn btn-default",
-        style = "margin-right: 8px;"
-      ),
-      
-      tags$a(
-        "More",
-        href = "#more",
-        class = "btn btn-default",
+
+      tabPanel(
+        "5. Choosing K",
+        br(),
+        p("Three ways to judge K. The red line is the K of this tab."),
+        fluidRow(
+          column(4, plotOutput("ex_scree", height = "330px")),
+          column(4, plotOutput("ex_err_k", height = "330px")),
+          column(4, plotOutput("ex_acc_k", height = "330px"))
+        ),
+        uiOutput("ex_k_summary")
       )
-    ),
-    
-    fluidRow(
-      column(6,
-             tags$div(id = "step1"),
-        h4("Step 1. Average shoe"), p("x̄: the average image of all 2,000 catalogue shoes."),
-        plotOutput("step_1", height = "260px")),
-      column(6,
-             tags$div(id = "step2"),
-        h4("Step 2. Photo − average"), p("x − x̄: the difference between the selected photo and the average shoe. Blue areas are darker than average, and red areas are brighter."),
-        plotOutput("step_2", height = "260px"))
-    ),
-    hr(),
-    tags$div(id = "step3"),
-    h4("Step 3. Score map"), p("Catalogue shoes are positioned by their PC1 and PC2 scores, with the selected photo highlighted."),
-    plotOutput("step_3", height = "450px"), # left: full map, right: zoom on the 30 nearest points
-    hr(),
-    tags$div(id = "step4"),
-    h4("Step 4. Eigenshoes"),
-    p("PC1 to PC10 as pictures: the loadings of each PC drawn as a 64 × 64 image (red = positive, blue = negative), with the share of variance it explains."),
-    plotOutput("step_4", height = "350px"),
-    hr(),
-    tags$div(id = "step5"),
-    h4("Step 5. Scores"), p("The selected shoe and its best match are compared using their first K PCA scores."),
-    plotOutput("step_5", height = "300px"),
-    div(style = "overflow-x: auto;", tableOutput("step_5_table")), # scroll if K is big
-    hr(),
-    tags$div(id = "step6"),
-    h4("Step 6. Rebuild"), p("The selected shoe is reconstructed with different numbers of principal components."),
-    plotOutput("step_6", height = "220px"),
-    hr(),
-    tags$div(id = "more"),
-    h4("More"),
-    p("The scree plot shows how much variance is explained by each principal component."),
-    plotOutput("more", height = "350px"),
-    
-    tags$a(
-      "Go to top",
-      href = "#pca-top",
-      style = "
-    color: #337ab7;
-    font-weight: 600;
-    display: inline-block;
-    margin-top: 20px;
-    margin-bottom: 30px;
-  "
     )
   ),
-
   # ---------------- Tab 3 : Our Shoes ----------------
   tabPanel(
     "Our Shoes",
@@ -754,300 +747,269 @@ server <- function(input, output, session) {
     }
   )
 
-  #tab2 by us
+  #tab2 by us (PCA Explorer)
 
-  output$step_1 <- renderPlot(
+  # K used in this tab. To share the Shoe Search K later, change only this line to input$K
+  K_ex <- reactive(input$K_tab2)
+
+  # one search for the whole tab (photo chosen in Shoe Search, K of this tab)
+  search_ex <- reactive(
     {
+      chosen <- input_chosen()
+      shoe_search(chosen$photo, K_ex(), chosen$id_excluded)
+    }
+  )
+
+  # the first 100 scores of the photo (for the rebuild tab)
+  scores100 <- reactive(
+    {
+      chosen <- input_chosen()
+      as.numeric((chosen$photo - pca$center) %*% pca$rotation[, 1:100])
+    }
+  )
+
+  # ---- 1. Photo to scores ----
+  output$ex_photo <- renderPlot(
+    {
+      chosen <- input_chosen()
+      par(mfrow = c(1, 3), mar = c(1, 1, 4, 1))
+      draw(chosen$photo)
+      title("Your photo", cex.main = 1.6)
       draw(pca$center)
+      title("Average shoe", cex.main = 1.6)
+      draw_color(chosen$photo - pca$center, "Photo - average")
     }
   )
 
-  output$step_2 <- renderPlot(
+  output$ex_scores <- renderPlot(
     {
-      photo_chosen <- input_chosen()
-      
-      difference <- photo_chosen$photo - pca$center
-      
-      par(
-        mfrow = c(1, 2),
-        mar = c(1, 1, 4, 1)
-      )
-      
-      # original photo
-      draw(photo_chosen$photo)
-      title(
-        "Original photo",
-        cex.main = 1.3
-      )
-      
-      # photo - average
-      max_difference <- max(abs(difference))
-      
-      colors <- colorRampPalette(
-        c(
-          "#3B6EDC",
-          "white",
-          "#E45756"
-        )
-      )(101)
-      
-      color_index <- round(
-        (difference + max_difference) /
-          (2 * max_difference) * 100
-      ) + 1
-      
-      difference_image <- matrix(
-        colors[color_index],
-        64,
-        64
-      )
-      
-      plot(
-        as.raster(difference_image)
-      )
-      
-      title(
-        "Photo - average",
-        cex.main = 1.3
-      )
+      result <- search_ex()
+      best <- result$top5[1]
+      nb <- min(K_ex(), 20) # at most 20 bars, otherwise too thin
+      both <- rbind(result$scores[1:nb], pca$x[best, 1:nb])
+      barplot(both, beside = TRUE, names.arg = paste0("PC", 1:nb), las = 2,
+              col = c("#2166ac", "#f4a259"), border = NA, ylab = "score",
+              legend.text = c("Your photo", paste("Best match: ID", csv$id[best])),
+              args.legend = list(x = "topright", bty = "n"))
+      abline(h = 0)
+      title(paste0("First ", nb, " of the K = ", K_ex(), " scores  |  distance using all K: ",
+                   result$table$distance[1]))
     }
   )
 
-  output$step_3 <- renderPlot(
+  # ---- 2. Score map ----
+  map_points <- reactive(
     {
-      pc1 <- pca$x[, 1]
-      pc2 <- pca$x[, 2]
-      
-      category_colors <- c(
-        "Boots"    = "#F4A3A8",  # pastel pink
-        "Sandals"  = "#A8C66C",  # pastel green
-        "Shoes"    = "#74C9D4",  # pastel cyan
-        "Slippers" = "#C9A0F5"   # pastel purple
-      )
-      
-      point_colors <- category_colors[csv$category]
-      
-      photo_chosen <- input_chosen()
-      
-      result <- photo_chosen$photo - pca$center
-      pc1_photo_chosen <- sum(result * pca$rotation[, 1])
-      pc2_photo_chosen <- sum(result * pca$rotation[, 2])
-      
-      par(mfrow = c(1, 2)) # 2 graphs side by side
-      
-      # graph 1 : all the 2000 shoes
-      plot(
-        pc1,
-        pc2,
-        col = point_colors,
-        pch = 16,
-        cex = 0.6,
-        main = "PC1 - PC2 score map",
-        xlab = "PC1",
-        ylab = "PC2"
-      )
-      
-      points(
-        pc1_photo_chosen,
-        pc2_photo_chosen,
-        pch = 21,
-        cex = 2.5,
-        lwd = 3,
-        col = "navy",
-        bg = "white"
-      )
-      
-      text(
-        pc1_photo_chosen,
-        pc2_photo_chosen,
-        "Selected",
-        pos = 4,
-        col = "navy"
-      )
-      
-      legend(
-        "topright",
-        legend = names(category_colors),
-        col = category_colors,
-        pch = 16
-      )
-      
-      # graph 2 : zoom on the 30 shoes closest to our photo (on PC1 and PC2 only)
-      distance <- sqrt(
-        (pc1 - pc1_photo_chosen)^2 +
-          (pc2 - pc2_photo_chosen)^2
-      )
-      
-      near <- order(distance)[1:30]
-      
-      plot(
-        pc1[near],
-        pc2[near],
-        col = point_colors[near],
-        pch = 16,
-        cex = 1.5,
-        xlim = range(c(pc1[near], pc1_photo_chosen)),
-        ylim = range(c(pc2[near], pc2_photo_chosen)),
-        xlab = "PC1",
-        ylab = "PC2",
-        main = "30 nearest points"
-      )
-      
-      points(
-        pc1_photo_chosen,
-        pc2_photo_chosen,
-        pch = 21,
-        cex = 2.5,
-        lwd = 3,
-        col = "navy",
-        bg = "white"
-      )
-      
-      text(
-        pc1_photo_chosen,
-        pc2_photo_chosen,
-        "Selected",
-        pos = 4,
-        col = "navy"
-      )
+      px <- as.numeric(input$pc_x)
+      py <- as.numeric(input$pc_y)
+      data.frame(row = 1:nrow(csv), id = csv$id, category = csv$category,
+                 x = pca$x[, px], y = pca$x[, py])
     }
   )
 
-  output$step_4 <- renderPlot(
+  output$ex_map <- renderPlot(
     {
-      variance <- summary(pca)$importance[2, ]
-      
-      par(mfrow = c(2, 5)) #10 first PC, on 2 rows of 5
-      
-      for (i in 1:10)
+      px <- as.numeric(input$pc_x)
+      py <- as.numeric(input$pc_y)
+      validate(need(px != py, "Choose two different PCs."))
+
+      points_df <- map_points()
+      point_colors <- cat_cols[csv$category]
+      difference <- input_chosen()$photo - pca$center
+      photo_x <- sum(difference * pca$rotation[, px]) # score of the photo on the x-axis PC
+      photo_y <- sum(difference * pca$rotation[, py])
+      top <- search_ex()$top5
+
+      par(mar = c(5, 5, 2, 1))
+      plot(points_df$x, points_df$y, col = adjustcolor(point_colors, 0.7), pch = 16, cex = 0.7,
+           xlab = paste0("PC", px, " (", round(100 * variance[px], 1), "% of variance)"),
+           ylab = paste0("PC", py, " (", round(100 * variance[py], 1), "% of variance)"))
+      points(points_df$x[top], points_df$y[top], pch = 21, cex = 1.8, lwd = 2, col = "black", bg = point_colors[top])
+      points(photo_x, photo_y, pch = 8, cex = 2.5, lwd = 3, col = "navy")
+      legend("topright", bty = "n",
+             legend = c(names(cat_cols), "Your photo", paste0("Top 5 (K = ", K_ex(), ")")),
+             col = c(cat_cols, "navy", "black"), pch = c(16, 16, 16, 16, 8, 21))
+    }
+  )
+
+  # the catalogue shoe nearest to the mouse
+  hovered <- reactive(
+    {
+      nearPoints(map_points(), input$map_hover, xvar = "x", yvar = "y", maxpoints = 1, threshold = 8)
+    }
+  )
+
+  output$ex_hover_photo <- renderPlot(
+    {
+      shoe <- hovered()
+      req(nrow(shoe) == 1)
+      par(mar = c(1, 1, 3, 1))
+      draw(mX[shoe$row, ])
+      title(paste("ID", shoe$id, "-", shoe$category), cex.main = 1.4)
+    }
+  )
+
+  output$ex_hover_text <- renderText(
+    {
+      shoe <- hovered()
+      if (nrow(shoe) == 0)
       {
-        draw_color(
-          pca$rotation[, i],
-          paste0(
-            "PC",
-            i,
-            " (",
-            round(100 * variance[i], 1),
-            "%)"
-          )
-        )
+        "No shoe under the mouse."
+      }
+      else
+      {
+        paste0("Scores: (", round(shoe$x), ", ", round(shoe$y), ")")
       }
     }
   )
 
-  output$step_5 <- renderPlot(
+  # ---- 3. Eigenshoes ----
+  output$ex_eigen_grid <- renderPlot(
     {
-      photo_chosen <- input_chosen()
-      
-      result <- shoe_search(
-        photo_chosen$photo,
-        input$K_tab2,
-        photo_chosen$id_excluded
-      )
-      
-      scores <- result$scores
-      best <- result$top5[1]
-      
-      scores_best <- pca$x[
-        best,
-        1:input$K_tab2
-      ]
-      
-      nb <- min(
-        input$K_tab2,
-        20
-      )
-      
-      both <- rbind(
-        scores[1:nb],
-        scores_best[1:nb]
-      )
-      
-      barplot(
-        both,
-        beside = TRUE,
-        names.arg = paste0(
-          "PC",
-          1:nb
-        ),
-        las = 2,
-        col = c(
-          "blue",
-          "orange"
-        ),
-        ylab = "score",
-        legend.text = c(
-          "Your photo",
-          "Best match"
-        )
-      )
-      
-      abline(h = 0)
-      
-      title(
-        paste(
-          "Distance using all K =",
-          input$K_tab2,
-          "scores :",
-          result$table$distance[1]
-        )
-      )
+      par(mfrow = c(2, 5))
+      for (i in 1:10)
+      {
+        draw_color(pca$rotation[, i], paste0("PC", i, " (", round(100 * variance[i], 1), "%)"))
+      }
     }
   )
 
-  output$step_5_table <- renderTable(
+  output$ex_eigen_big <- renderPlot(
     {
-      photo_chosen <- input_chosen()
-      
-      result <- shoe_search(
-        photo_chosen$photo,
-        input$K_tab2,
-        photo_chosen$id_excluded
-      )
-      
-      scores <- round(
-        result$scores,
-        1
-      )
-      
-      score_table <- data.frame(
-        t(scores)
-      )
-      
-      names(score_table) <- paste0(
-        "PC",
-        1:input$K_tab2
-      )
-      
-      score_table
+      k <- input$pc_pick
+      v <- pca$rotation[, k]
+      step <- 2 * pca$sdev[k] # 2 standard deviations of the PC k scores
+      par(mfrow = c(1, 4))
+      draw_color(v, paste0("PC", k, " loadings"))
+      draw(pca$center - step * v)
+      title("average - 2 SD", cex.main = 1.5)
+      draw(pca$center)
+      title("average", cex.main = 1.5)
+      draw(pca$center + step * v)
+      title("average + 2 SD", cex.main = 1.5)
     }
   )
 
-  output$step_6 <- renderPlot(
+  # ---- 4. Rebuild ----
+  output$ex_rebuild <- renderPlot(
     {
-      photo_chosen <- input_chosen()
-      result <- shoe_search(photo_chosen$photo, 100, 0)
-      scores <- result$scores
-      par(mfrow = c(1, 5))
+      chosen <- input_chosen()
+      scores <- scores100()
       list_K <- c(2, 10, 20, 50, 100)
+      par(mfrow = c(1, 6), mar = c(1, 1, 4, 1))
+      draw(chosen$photo)
+      title("Your photo", cex.main = 1.5)
       for (i in list_K)
       {
         rebuild <- pca$center + pca$rotation[, 1:i] %*% scores[1:i]
         draw(as.numeric(rebuild))
-        title(
-          paste("K =", i),
-          cex.main = 1.6
-        )
+        title(paste("K =", i), cex.main = 1.5)
       }
     }
   )
 
-  output$more <- renderPlot(
+  output$ex_rebuild_err <- renderPlot(
     {
-      factoextra::fviz_eig(pca, ncp = 30) # I tried 100 but way too much
+      difference <- input_chosen()$photo - pca$center
+      scores <- scores100()
+      # what is left after K PCs: |x - mean|^2 minus the squared scores we keep
+      photo_rmse <- sqrt(pmax(sum(difference^2) - cumsum(scores^2), 0) / 4096)
+
+      plot(1:100, cat_rmse, type = "l", lwd = 2, col = "grey40",
+           ylim = c(0, max(c(cat_rmse, photo_rmse))),
+           xlab = "Number of PCs (K)", ylab = "RMSE per pixel (0-255)")
+      lines(1:100, photo_rmse, lwd = 2, col = "#2166ac")
+      abline(v = K_ex(), col = "red", lty = 2)
+      legend("topright", bty = "n", lwd = 2, col = c("grey40", "#2166ac"),
+             legend = c("Catalogue average", "Your photo"))
     }
   )
 
+  # ---- 5. Choosing K ----
+  # leave-one-out accuracy, computed only the first time it is needed, then kept for every user
+  loo <- reactive(
+    {
+      if (is.null(loo_cache))
+      {
+        accuracy <- numeric(length(Ks_loo))
+        withProgress(message = "Leave-one-out accuracy", value = 0,
+          {
+            for (j in seq_along(Ks_loo))
+            {
+              accuracy[j] <- loo_accuracy(Ks_loo[j])
+              incProgress(1 / length(Ks_loo), detail = paste("K =", Ks_loo[j]))
+            }
+          }
+        )
+        loo_cache <<- data.frame(K = Ks_loo, accuracy = accuracy)
+      }
+      loo_cache
+    }
+  )
+
+  k_choice <- reactive(
+    {
+      a <- loo()
+      list(
+        k80 = which(cum_var >= 0.80)[1],
+        k90 = which(cum_var >= 0.90)[1],
+        best_k = a$K[which.max(a$accuracy)],
+        best_acc = max(a$accuracy),
+        k_small = a$K[which(a$accuracy >= max(a$accuracy) - 0.01)[1]] # smallest K within 1 point of the best
+      )
+    }
+  )
+
+  output$ex_scree <- renderPlot(
+    {
+      plot(1:100, 100 * variance[1:100], type = "h", lwd = 3, col = "grey60", ylim = c(0, 100),
+           xlab = "Number of PCs (K)", ylab = "% of variance", main = "Explained variance")
+      lines(1:100, 100 * cum_var[1:100], lwd = 2, col = "#2166ac")
+      abline(h = c(80, 90), lty = 3, col = "grey40")
+      abline(v = K_ex(), col = "red", lty = 2)
+      legend("right", bty = "n", lwd = c(3, 2), col = c("grey60", "#2166ac"),
+             legend = c("each PC", "cumulative"))
+    }
+  )
+
+  output$ex_err_k <- renderPlot(
+    {
+      plot(1:100, cat_rmse, type = "l", lwd = 2, col = "grey40",
+           xlab = "Number of PCs (K)", ylab = "RMSE per pixel (0-255)", main = "Rebuild error (catalogue)")
+      abline(v = K_ex(), col = "red", lty = 2)
+    }
+  )
+
+  output$ex_acc_k <- renderPlot(
+    {
+      a <- loo()
+      choice <- k_choice()
+      baseline <- 100 * max(table(csv$category)) / nrow(csv) # always guessing the largest category
+      plot(a$K, 100 * a$accuracy, type = "b", pch = 16, col = "#2166ac", lwd = 2,
+           ylim = c(min(baseline, 100 * a$accuracy) - 5, 100),
+           xlab = "Number of PCs (K)", ylab = "accuracy (%)", main = "Leave-one-out accuracy")
+      abline(h = baseline, lty = 3, col = "grey40")
+      abline(v = K_ex(), col = "red", lty = 2)
+      points(choice$k_small, 100 * a$accuracy[a$K == choice$k_small], pch = 21, cex = 2.2, lwd = 2, col = "#d95f02")
+      legend("bottomright", bty = "n", pch = c(NA, 21), lty = c(3, NA), col = c("grey40", "#d95f02"),
+             legend = c("largest category only", "suggested K"))
+    }
+  )
+
+  output$ex_k_summary <- renderUI(
+    {
+      choice <- k_choice()
+      wellPanel(
+        h4(paste("Suggested K =", choice$k_small)),
+        p(paste0("Explained variance passes 80% at K = ", choice$k80, " and 90% at K = ", choice$k90, ".")),
+        p(paste0("Leave-one-out accuracy is highest at K = ", choice$best_k, " (", round(100 * choice$best_acc, 1),
+                 "%). K = ", choice$k_small, " is the smallest K within 1 point of it, so more PCs add",
+                 " computation but almost no accuracy.")),
+        p("K is chosen with the catalogue only. The final test uses our own shoes, photos the PCA never saw,",
+          "so the same data is not used both to choose K and to evaluate the model.")
+      )
+    }
+  )
 
   #end tab2
 
