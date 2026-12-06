@@ -591,7 +591,13 @@ ui <- navbarPage("TinyData",
           mainPanel(width = 9,
             tabsetPanel(type = "pills",
               tabPanel("Individual Search", br(),
-                uiOutput("our_prediction_card"),
+                       h3("Prediction"),
+                       
+                       uiOutput("our_prediction_card"),
+                       
+                       helpText(
+                         "The prediction is based on the most common category among the five closest matches."
+                       ),
                 fluidRow(
                   column(6, h4("Our photo"), plotOutput("our_photo", height = "155px")),
                   column(6, h4("Best match"), plotOutput("our_best", height = "155px"))
@@ -605,9 +611,13 @@ ui <- navbarPage("TinyData",
                 fluidRow(
                   column(5, h4("Confusion matrix"),
                     plotOutput("our_confusion", height = "265px"),
-                    helpText("Rows: actual category. Columns: predicted category.")),
-                  column(7, h4("Individual results"),
-                    div(style = "max-height:285px; overflow:auto;", tableOutput("our_all")))
+                    helpText(
+                      "Rows represent actual categories and columns represent predicted categories.",
+                      "Green diagonal cells show correct predictions, while red off-diagonal cells show incorrect predictions.",
+                      "Grey cells indicate zero observations."
+                    ),                  
+                    column(7, h4("Individual results"),
+                    div(style = "max-height:285px; overflow:auto;", uiOutput("our_all")))
                 ),
                 uiOutput("our_error_note")
               ),
@@ -621,7 +631,7 @@ ui <- navbarPage("TinyData",
               ),
               tabPanel("Gallery", br(),
                 h4("Our preprocessed photos"),
-                plotOutput("our_gallery", height = "340px")
+                plotOutput("our_gallery", height = "400px")
               )
             )
           )
@@ -1437,15 +1447,20 @@ server <- function(input, output, session) {
     {
       k <- input$pc_pick
       v <- pca$rotation[, k]
-      step <- 2 * pca$sdev[k] # 2 standard deviations of the PC k scores
+      step <- 2 * pca$sdev[k]
+      
       par(mfrow = c(1, 4))
-      draw_color(v, paste0("PC", k, " loadings"))
+      
+      draw_color(v, paste0("PC", k, " Loadings"))
+      
       draw(pca$center - step * v)
-      title("average - 2 SD", cex.main = 1.5)
+      title("Average - 2 SD", cex.main = 1.5)
+      
       draw(pca$center)
-      title("average", cex.main = 1.5)
+      title("Average", cex.main = 1.5)
+      
       draw(pca$center + step * v)
-      title("average + 2 SD", cex.main = 1.5)
+      title("Average + 2 SD", cex.main = 1.5)
     }
   )
   
@@ -1454,16 +1469,26 @@ server <- function(input, output, session) {
     {
       chosen <- input_chosen()
       scores <- scores100()
-      list_K <- c(2, 10, 20, 50, 100)
+      list_K <- c(2, 10, K_ex(), 50, 100)
       par(mfrow = c(1, 6), mar = c(1, 1, 4, 1))
       draw(chosen$photo)
       title("Your photo", cex.main = 1.5)
       for (i in list_K)
       {
-        rebuild <- pca$center + pca$rotation[, 1:i] %*% scores[1:i]
+        rebuild <- pca$center + 
+          pca$rotation[, 1:i, drop = FALSE] %*% scores[1:i]
         draw(as.numeric(rebuild))
-        title(paste("K =", i), cex.main = 1.5)
-      }
+        title(
+          if (i == K_ex())
+            paste("Selected K =", i)
+          else
+            paste("K =", i),
+          cex.main = 1.5,
+          col.main = if (i == K_ex())
+            "#345675"
+          else
+            "black"
+        )      }
     }
   )
   
@@ -1591,12 +1616,23 @@ server <- function(input, output, session) {
   our_search <- reactive({ our_results()[[our_index()]] })
 
   output$our_gallery <- renderPlot({
+    
     photos <- our_current_photos()
-    par(mfrow = c(ceiling(n_our / 6), 6), mar = c(0.5, 0.5, 2, 0.5))
+    
+    par(
+      mfrow = c(ceiling(n_our / 6), 6),
+      mar = c(0.5, 0.5, 2.5, 0.5)
+    )
+    
     for (i in seq_len(n_our))
     {
       draw(photos[i, ])
-      title(paste(our_name[i], our_category[i]), cex.main = 0.9)
+      
+      title(
+        paste(our_name[i], "-", our_category[i]),
+        cex.main = 1.6,        
+        font.main = 2
+      )
     }
   })
 
@@ -1613,13 +1649,67 @@ server <- function(input, output, session) {
   })
 
   output$our_prediction_card <- renderUI({
+    
     pred <- our_search()$prediction
     actual <- our_category[our_index()]
     ok <- pred == actual
-    div(style = "background:#f5f5f5; padding:10px; border-radius:6px;",
-        strong(paste("Prediction:", pred, "| Actual:", actual, "|")),
-        span(if (ok) "Correct" else "Incorrect",
-             style = if (ok) "color:#37785d; font-weight:bold;" else "color:#a44c55; font-weight:bold;"))
+    
+    status <- if (ok) "Correct" else "Incorrect"
+    status_color <- if (ok) "#419675" else "#C76B6B"
+    status_icon <- if (ok) "check-circle" else "times-circle"
+    
+    tags$div(
+      style = "
+      border:1px solid #ddd;
+      border-radius:8px;
+      padding:16px;
+      background:#fafafa;
+    ",
+      
+      fluidRow(
+        
+        column(
+          4,
+          p(
+            "Predicted category",
+            style = "color:#777; margin-bottom:5px;"
+          ),
+          h3(
+            pred,
+            style = "margin:0; font-weight:600;"
+          )
+        ),
+        
+        column(
+          4,
+          p(
+            "Actual category",
+            style = "color:#777; margin-bottom:5px;"
+          ),
+          h3(
+            actual,
+            style = "margin:0; font-weight:600;"
+          )
+        ),
+        
+        column(
+          4,
+          p(
+            "Result",
+            style = "color:#777; margin-bottom:5px;"
+          ),
+          h3(
+            icon(status_icon),
+            status,
+            style = paste0(
+              "margin:0; font-weight:600; color:",
+              status_color, ";"
+            )
+          )
+        )
+        
+      )
+    )
   })
 
   output$our_top5_cards <- renderUI({
@@ -1639,13 +1729,29 @@ server <- function(input, output, session) {
   })
 
   output$our_match_note <- renderUI({
+    
     result <- our_search()
     votes <- table(result$table$category)
     actual <- our_category[our_index()]
-    p(paste0("Top-5 votes: ", paste(names(votes), votes, sep = " = ", collapse = "; "),
-             ". ", if (result$prediction != actual)
-               "The winning category differs from the actual label. Pose, background or shape may contribute; the votes alone cannot establish the cause."
-             else "The winning category matches the actual label."))
+    
+    helpText(
+      paste0(
+        "Top-5 votes: ",
+        paste(names(votes), votes,
+              sep = " = ", collapse = "; "),
+        ". ",
+        
+        if (sum(votes == max(votes)) > 1)
+          "Categories with the same highest vote count are resolved by the first category in the vote table. "
+        else
+          "",
+        
+        if (result$prediction != actual)
+          "The predicted category differs from the actual label. Pose, background or shape may contribute."
+        else
+          "The predicted category matches the actual label."
+      )
+    )
   })
 
   our_all_table <- reactive({
@@ -1654,7 +1760,51 @@ server <- function(input, output, session) {
                Result = ifelse(prediction == our_category, "Correct", "Incorrect"))
   })
 
-  output$our_all <- renderTable({ our_all_table() }, striped = TRUE, spacing = "xs")
+  output$our_all <- renderUI({
+    
+    results <- our_all_table()
+    
+    tags$table(
+      class = "table table-striped table-condensed table-hover",
+      style = "width:100%;",
+      
+      tags$thead(
+        tags$tr(
+          tags$th("Photo"),
+          tags$th("Actual"),
+          tags$th("Prediction"),
+          tags$th("Result")
+        )
+      ),
+      
+      tags$tbody(
+        lapply(seq_len(nrow(results)), function(i) {
+          
+          result_color <- if (results$Result[i] == "Correct")
+          {
+            "#419675"
+          }
+          else
+          {
+            "#C76B6B"
+          }
+          
+          tags$tr(
+            tags$td(results$Photo[i]),
+            tags$td(results$Actual[i]),
+            tags$td(results$Prediction[i]),
+            tags$td(
+              results$Result[i],
+              style = paste0(
+                "color:", result_color,
+                "; font-weight:600;"
+              )
+            )
+          )
+        })
+      )
+    )
+  })
 
   output$our_performance <- renderUI({
     correct <- sum(our_all_table()$Result == "Correct")
