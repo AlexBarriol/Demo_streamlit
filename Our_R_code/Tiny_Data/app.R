@@ -28,13 +28,16 @@ number <- formatC(csv$id, width = 4, flag = 0)
 files <- paste0("shoes/", number, ".png")
 addResourcePath("pca_catalogue", normalizePath("shoes", mustWork = TRUE))
 
-mX <- matrix(0, nrow = 2000, ncol = 4096)
-for (i in 1:2000)
-{
-  mX[i, ] <- get_photo_number(files[i]) #[i, ] return all the row of i, so 4096 number
-}
-
-pca <- prcomp(mX, center = TRUE, scale. = FALSE)
+# Load precomputed catalogue and external shoe results
+if (!file.exists("shoes_cache.rds"))
+  stop("Run precompute_shoes.R before starting the app.")
+shoe_cache <- readRDS("shoes_cache.rds")
+stopifnot(identical(csv, shoe_cache$csv),
+          identical(list.files("our_shoes", pattern = "\\.(jpg|jpeg|png)$", ignore.case = TRUE),
+                    shoe_cache$our_files))
+# Load only the named precomputed objects
+list2env(shoe_cache, envir = environment())
+rm(shoe_cache)
 
 draw <- function(photo)
 {
@@ -69,33 +72,6 @@ draw_color <- function(values, name = "")
 # beginning of our code for the PCA Explorer (computed once, when the app starts)
 cat_cols <- c(Boots = "#F4A3A8", Sandals = "#A8C66C", Shoes = "#74C9D4", Slippers = "#C9A0F5")
 
-variance <- pca$sdev^2 / sum(pca$sdev^2)
-cum_var <- cumsum(variance)
-
-# Average rebuild error
-n_shoes <- nrow(mX)
-remaining <- sum(pca$sdev^2) - cumsum(pca$sdev^2)
-cat_rmse <- sqrt(pmax(remaining[1:100], 0) * (n_shoes - 1) / n_shoes / 4096)
-
-# Leave-one-out 5-NN accuracy (fixed PCA)
-Ks_loo <- c(1, 2, 3, 5, 10, 15, 20, 30, 40, 50, 70, 100)
-loo_cache <- NULL
-
-loo_accuracy <- function(K)
-{
-  S <- pca$x[, 1:K, drop = FALSE]
-  sq <- rowSums(S^2)
-  D <- outer(sq, sq, "+") - 2 * tcrossprod(S)
-  diag(D) <- Inf
-  
-  prediction <- apply(
-    D, 1,
-    function(d)
-      names(which.max(table(csv$category[order(d)[1:5]])))
-  )
-  
-  mean(prediction == csv$category)
-}
 
 # end of the code for the PCA Explorer
 
@@ -146,60 +122,16 @@ get_our_photo_number <- function(path, mirror)
   result
 }
 
-our_files <- list.files("our_shoes", pattern = "\\.(jpg|jpeg|png)$", ignore.case = TRUE)
-n_our <- length(our_files)
-if (n_our == 0) stop("No photos found in our_shoes/")
-our_name <- character(n_our)
-our_category <- character(n_our)
-our_mX <- matrix(0, nrow = n_our, ncol = 4096)
-our_mX_mirror <- matrix(0, nrow = n_our, ncol = 4096)
-for (i in 1:n_our)
-{
-  parts <- strsplit(our_files[i], "_")[[1]] # "yunseo_Sandals_2.jpeg" -> "yunseo" "Sandals" "2.jpeg"
-  our_name[i] <- parts[1]
-  our_category[i] <- parts[2]
-  path <- paste0("our_shoes/", our_files[i])
-  our_mX[i, ] <- get_our_photo_number(path, FALSE)
-  our_mX_mirror[i, ] <- get_our_photo_number(path, TRUE)
-  
-  gc()
-}
-# Project each photo only once for each orientation.
-our_scores <- sweep(our_mX, 2, pca$center, "-") %*% pca$rotation[, 1:100]
-our_scores_mirror <- sweep(our_mX_mirror, 2, pca$center, "-") %*% pca$rotation[, 1:100]
-our_K_grid <- c(1, 2, 3, 5, 10, 15, 20, 30, 40, 50, 70, 100)
-our_curve_cache <- NULL
-
-# Accuracy across K: reuse cumulative squared distances for each photo.
-our_accuracy_curve <- function(scores)
-{
-  correct <- numeric(length(our_K_grid))
-  for (i in seq_len(n_our))
-  {
-    d2 <- numeric(nrow(csv))
-    for (k in 1:max(our_K_grid))
-    {
-      d2 <- d2 + (pca$x[, k] - scores[i, k])^2
-      if (k %in% our_K_grid)
-      {
-        top <- order(d2)[1:5]
-        pred <- names(which.max(table(csv$category[top])))
-        j <- match(k, our_K_grid)
-        correct[j] <- correct[j] + (pred == our_category[i])
-      }
-    }
-  }
-  100 * correct / n_our
-}
 
 # end of the code for tab3
 
 # beginning of our code for tab4 (Data 1)
-bike <- read.csv("bike_summary_2020_2025.csv")
-bike$date <- as.Date(bike$date) # "2025-01-01" becomes a real date (for the compare dates part)
-bike$month_name <- month.abb[bike$month] # 1 -> "Jan", 2 -> "Feb", ...
-bike$commute <- bike$hour %in% c(7, 8, 9, 17, 18, 19) &
-  !(bike$weekday %in% c("Saturday", "Sunday")) # TRUE for a commute hour on a weekday (Mon-Fri)
+# Load precomputed bike and pollution data
+if (!file.exists("data_cache.rds"))
+  stop("Run precompute_data.R before starting the app.")
+data_cache <- readRDS("data_cache.rds")
+list2env(data_cache, envir = environment())
+rm(data_cache)
 week_days <- c("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 # readable names for the graph title (measure_names["daily"] gives "Average daily rentals")
 measure_names <- c(daily = "Average daily rentals", duration = "Average duration (min)",
@@ -274,33 +206,15 @@ sum_by <- function(data, column, values)
 # end of the code for tab4
 
 # beginning of our code for tab5 (Data 2)
-air <- read.csv("seoul_pollution_wide.csv", fileEncoding = "UTF-8") # one line per station
-stations <- read.csv("stations.csv", fileEncoding = "UTF-8") # Korean name -> English name
-air$name <- stations$name[match(air$station, stations$station)] # English name of each station
-air$road <- grepl("-ro$|-daero$", air$name) # TRUE for a station next to a big road (ex: "Sinchon-ro")
 years <- 2020:2025
 # name shown in the menu = name used in the columns
 pollutants <- c("PM2.5 (µg/m³)" = "pm25", "PM10 (µg/m³)" = "pm10", "NO2 (ppm)" = "no2",
   "O3 (ppm)" = "o3", "CO (ppm)" = "co", "SO2 (ppm)" = "so2")
 
-# the columns of one pollutant (ex: "pm25" -> "pm25_20200101", ..., "pm25_20251231")
-air_columns <- function(pollutant)
-{
-  columns <- names(air)[startsWith(names(air), paste0(pollutant, "_"))]
-  return(columns)
-}
-
-# one value per day for all of Seoul = mean of the 49 stations
+# Reuse daily city-wide pollution averages
 air_daily <- function(pollutant)
 {
-  columns <- air_columns(pollutant)
-  values <- colMeans(air[, columns]) # mean of each column (= each day)
-  dates <- as.Date(sub(paste0(pollutant, "_"), "", columns), "%Y%m%d") # "pm25_20200101" -> 2020-01-01
-  result <- data.frame(date = dates, value = values)
-  result$year <- as.numeric(format(dates, "%Y")) # 2020, ..., 2025
-  result$month <- as.numeric(format(dates, "%m")) # 1 = January, ..., 12 = December
-  result$day <- as.numeric(format(dates, "%u")) # 1 = Monday, ..., 7 = Sunday
-  return(result)
+  air_daily_cache[[pollutant]]
 }
 
 # mean of the values for each group (ex: column = "month", groups = 1:12 -> 12 means), like sum_by for the bikes
@@ -320,18 +234,15 @@ pollutant_name <- function(pollutant)
   return(names(pollutants)[pollutants == pollutant])
 }
 
+
 # end of the code for tab5
 
 # beginning of our code for tab4, part 2: bikes and air pollution (it uses air_daily from tab5, so it comes after)
-daily_rentals <- aggregate(rental_count ~ date, data = bike, FUN = sum) # total rentals of each day
-bike_air <- merge(daily_rentals, air_daily("pm25"), by = "date") # one line per day: bikes and PM2.5 together
-names(bike_air)[names(bike_air) == "value"] <- "pm25" # clearer name for the PM2.5 column
-bike_air$period <- format(bike_air$date, "%Y-%m") # ex: "2024-01" = January 2024 (same month of the same year)
 Sys.setlocale("LC_TIME", "C") # month names in English on the date axis ("Jan", not "janv.")
 # end of the code for tab4, part 2
 
 ui <- navbarPage("TinyData",
-  header = tags$link(rel = "stylesheet", href = "style.css"), # our style, in www/style.css
+  header = tags$head(includeCSS("www/style.css")),
 
   # ---------------- PCA: three sub-tabs ----------------
   tabPanel("PCA",
@@ -536,10 +447,14 @@ ui <- navbarPage("TinyData",
             br(),
             p("PCA first removes the average shoe x̄. Each score is how much of one eigenshoe the photo contains:",
               strong("score_k = v_k · (x − x̄)"), ". Blue = darker than the average shoe, red = brighter."),
-            plotOutput("ex_photo", height = "260px"),
+            plotOutput("ex_photo", height = "190px"),
             h4("The K scores of your photo and of its best match"),
             p("The search compares these numbers instead of the 4,096 pixels."),
-            plotOutput("ex_scores", height = "300px")
+            plotOutput("ex_scores", height = "300px"),
+            h4("Score comparison for all K PCs"),
+            helpText("Difference = Your photo - Best match. Scroll to see all selected PCs."),
+            div(style = "max-height:260px; overflow:auto;",
+                tableOutput("ex_scores_table"))
           ),
           
           tabPanel(
@@ -624,11 +539,11 @@ ui <- navbarPage("TinyData",
             br(),
             p("Each eigenshoe is one PC: its 4,096 loadings drawn as a 64 × 64 image (red = positive, blue = negative).",
               "A dark shoe pixel in a blue area raises the score, and one in a red area lowers it."),
-            plotOutput("ex_eigen_grid", height = "330px"),
+            plotOutput("ex_eigen_grid", height = "280px"),
             hr(),
             sliderInput("pc_pick", "Look closer at one PC", 1, 50, 1, width = "420px"),
             p("Average shoe moved by −2 and +2 standard deviations along this PC: what changes when only this score changes."),
-            plotOutput("ex_eigen_big", height = "280px"),
+            plotOutput("ex_eigen_big", height = "180px"),
             
             tags$details(
               tags$summary(
@@ -728,7 +643,9 @@ ui <- navbarPage("TinyData",
           mainPanel(width = 9,
             tabsetPanel(type = "pills",
               tabPanel("Individual Search", br(),
+                h3("Prediction"),
                 uiOutput("our_prediction_card"),
+                helpText("The prediction is based on the most common category among the five closest matches."),
                 fluidRow(
                   column(6, h4("Our photo"), plotOutput("our_photo", height = "155px")),
                   column(6, h4("Best match"), plotOutput("our_best", height = "155px"))
@@ -742,9 +659,9 @@ ui <- navbarPage("TinyData",
                 fluidRow(
                   column(5, h4("Confusion matrix"),
                     plotOutput("our_confusion", height = "265px"),
-                    helpText("Rows: actual category. Columns: predicted category.")),
+                    helpText("Rows: actual category. Columns: predicted category. Green: correct predictions; red: incorrect predictions; gray: zero counts.")),
                   column(7, h4("Individual results"),
-                    div(style = "max-height:285px; overflow:auto;", tableOutput("our_all")))
+                    div(style = "max-height:285px; overflow:auto;", uiOutput("our_all")))
                 ),
                 uiOutput("our_error_note")
               ),
@@ -758,7 +675,7 @@ ui <- navbarPage("TinyData",
               ),
               tabPanel("Gallery", br(),
                 h4("Our preprocessed photos"),
-                plotOutput("our_gallery", height = "340px")
+                plotOutput("our_gallery", height = "400px")
               )
             )
           )
@@ -775,7 +692,7 @@ ui <- navbarPage("TinyData",
       "(2,192 days, 52,586 lines). One rental = one bike taken by a user.",
       "For each hour we have the number of rentals, the total duration (minutes) and the total distance (metres, shown in km).",
       "22 hours are missing (most of them on 26-27 Aug 2020), so these days have slightly fewer rentals."),
-    tabsetPanel( # 4 sub-tabs inside Data 1
+    tabsetPanel( # Data 1 sub-tabs
 
       tabPanel("Explore",
         sidebarLayout(
@@ -850,6 +767,7 @@ ui <- navbarPage("TinyData",
           mainPanel(width = 9,
             h4("Result for the selection"),
             tableOutput("d1_total"),
+            helpText("All statistics and plots use the selected filters. Average daily rentals are the total rentals within those filters divided by the number of dates represented in the selection."),
             plotOutput("d1_plot", height = "320px"),
             tableOutput("d1_table")
           )
@@ -866,6 +784,7 @@ ui <- navbarPage("TinyData",
             h3("Weekday or weekend ?"),
             p("Average rentals at each hour, on a weekday and on a weekend day. It uses the years and months chosen on the left."),
             plotOutput("weekend_plot", height = "350px"),
+            p("Across the full dataset, weekday rentals show two peaks during morning and evening commuting hours, while weekend rentals increase more gradually until late afternoon."),
             hr(),
             h3("Compare two dates"),
             p("Rentals hour by hour for two days you choose (for example a weekday and a holiday)."),
@@ -888,19 +807,20 @@ ui <- navbarPage("TinyData",
         p("Mean of each month over 2020-2025. At first sight, the curves go in opposite directions: more PM2.5, fewer bikes.",
           "But look at July and August: the air is clean, yet bike use drops (probably the heat and the rainy season).",
           "And in March, the most polluted month, bike use is already rising.",
-          "Bikes seem to follow the season, not the pollution. The linear regression below checks it.",
+          "Seasonal differences may contribute to the observed association. The linear regression below examines it.",
           "(With two axes, how close the curves look depends on the scales, so we only read the directions.)"),
         h4("Linear regression: rentals explained by PM2.5"),
-        p("Each point is one day. The orange line is the linear regression, the straight line closest to all the points:",
-          "its slope says how many rentals we gain or lose when PM2.5 goes up by 1 µg/m³.",
+        p("Each point is one day. The pink line is the linear regression, the straight line closest to all the points:",
+          "Its slope represents the estimated change in daily rentals associated with a 1 µg/m³ increase in PM2.5.",
           "With \"Control for season\", each day is compared to the mean of its own month (same month, same year),",
-          "so the season cannot create the link."),
+          "which removes differences between year-month group means."),
         checkboxInput("d1_season", "Control for season", FALSE),
         plotOutput("bike_air_plot", height = "450px"),
         p("Without control, the slope is negative (-445): more pollution, fewer bikes. With the season controlled, it becomes positive (+562),",
           "and it is positive every year from 2020 to 2025. So the season is a confounder: it changes both the pollution and the bike use.",
           "We cannot say that pollution reduces bike use. Rain could explain the rest (it cleans the air and stops cyclists),",
           "but we have no weather data to check it."),
+        helpText("Controlling for year and month does not remove all possible confounding factors, such as temperature, rainfall and holidays."),
       ),
 
       tabPanel("Conclusion",
@@ -913,8 +833,7 @@ ui <- navbarPage("TinyData",
           "then rentals dropped in 2025 (37.4 M).",
           "But the weekday commute-hour share kept growing every year (29 % in 2020 to 35 % in 2025):",
           "the drop is smaller for commute trips than for the other rides."),
-        p("Air pollution does not explain bike use: fewer bikes on polluted days is mostly a season effect.",
-          "At the same season, more polluted days even have slightly more rentals (+562 per µg/m³ of PM2.5)."),
+        p("The raw association between PM2.5 and rentals changes direction after controlling for year and month. This suggests that calendar-related factors matter, but does not establish a causal effect."),
         h4("Limits"),
         p("We only have totals for all of Seoul, hour by hour: no stations, no users and no reason for each trip.",
           "Commute hours are an approximation (a ride at 18h on a Tuesday can be a leisure ride).",
@@ -951,30 +870,59 @@ ui <- navbarPage("TinyData",
 
           tabPanel("Time",
             h4("Month by month"),
-            p("Mean of each month: one thin line per year, and the thick black line is the mean of the 6 years.",
-              "If the lines have the same shape, the season repeats every year."),
+            p("Each coloured line shows the monthly means for one year; the thick black line summarizes the overall pattern from 2020 to 2025.",
+              "Similar patterns across years suggest recurring seasonality."),
             plotOutput("d2_month_plot", height = "380px"),
-            p("The worst season for PM2.5 is winter and early spring (January to March),",
-              "which can be explained by heating: most homes burn gas to stay warm, and part of the electricity comes from coal power plants.",
-              "In winter, the wind also brings pollution from China and Mongolia, where the air is very polluted."),
+            p("For PM2.5, concentrations are generally highest in winter and early spring (January to March).",
+              "Heating and pollution transported by wind may contribute to this pattern, but our data alone cannot establish these causes."),
             h4("Day of the week"),
-            p("Mean of each day of the week, from Monday to Sunday. The weekend is in orange."),
+            p("Mean of each day of the week, from Monday to Sunday. The weekend is in pink."),
             plotOutput("d2_weekday_plot", height = "320px"),
-            p("We can see that the PM2.5 level does not really depend on the day of the week: all the days are quite the same.",
-              "So it is not really related to home-to-work trips.")
+            p("For PM2.5, the averages are similar across the days of the week.",
+              "This suggests that weekday commuting patterns alone may not explain the observed PM2.5 levels.")
           ),
 
           tabPanel("Location",
             h4("Where is the air the most polluted ?"),
             p("Mean of each station over the 6 years, from the cleanest (bottom) to the most polluted (top).",
-              "Stations next to a big road (\"-ro\" or \"-daero\") are in orange."),
+              "Stations next to a big road (\"-ro\" or \"-daero\") are in pink."),
             plotOutput("d2_station_plot", height = "800px"),
+            helpText("Roadside stations are identified by names ending in -ro or -daero. Differences between stations may also reflect other local environmental factors."),
             h4("Do all neighbourhoods move together ?"),
             p("The dataset contains 49 lines, one for each of the 49 pollution stations, and 13,152 columns, one per day and per pollutant.",
               "There are 6 pollutants: PM2.5, PM10, NO2, O3, CO and SO2. The data goes from 2020 to 2025, the same years as the bike dataset.",
               "So there are many more columns than lines: the data is high-dimensional."),
-            p("Correlation between two stations over the 2,192 days: 1 = they always go up and down together, 0 = no link."),
-            tableOutput("d2_correlation")
+            p("Pearson correlation ranges from -1 to +1. Values near +1 indicate a strong positive linear relationship, values near -1 indicate a strong negative linear relationship, and values near 0 indicate a weak linear relationship."),
+            tableOutput("d2_correlation"),
+            
+            hr(),
+            
+            h4("Correlation Heatmap"),
+            
+            helpText(
+              "Each cell represents the Pearson correlation between two measuring stations.",
+              "Blue indicates positive correlation, while red indicates negative correlation."
+            ),
+            
+            plotOutput(
+              "d2_station_heatmap",
+              height = "700px"
+            ),
+            
+            hr(),
+            
+            h4("Correlation between Pollutants"),
+            
+            helpText(
+              "Correlations between the daily city-wide averages of six pollutants.",
+              "Only dates available for all six pollutants are used.",
+              "Correlation does not imply causation. Pollutants may be correlated because they share emission sources or are affected by similar weather conditions."
+            ),
+            
+            plotOutput(
+              "d2_pollutant_heatmap",
+              height = "430px"
+            )
           ),
 
           tabPanel("Conclusion",
@@ -982,13 +930,13 @@ ui <- navbarPage("TinyData",
             p("PM2.5 pollution is mostly a winter and early spring problem. It could be explained by heating,",
               "and also by the wind that comes from Mongolia and China."),
             p("Over the week, PM2.5 does not change much. On the contrary, NO2 drops by 25 % on Sundays,",
-              "because it is directly related to traffic, which PM2.5 is not."),
+              "which is consistent with a possible traffic-related pattern, although these data cannot establish its cause."),
             p("For PM2.5, all the stations go up and down together (mean correlation of 0.94): the pollution of the whole city moves as one.",
               "This is why in Data 1 we used the mean of all the stations: it represents the whole city very well."),
             p("We cannot test and prove that in winter the wind brings pollution from China and Mongolia with our data,",
               "but many articles talk about it, like ",
               tags$a("this study on the sources of PM2.5 in Seoul (Cheong et al., 2024)",
-                href = "https://link.springer.com/article/10.1007/s11869-024-01584-5", target = "_blank"),
+                     href = "https://link.springer.com/article/10.1007/s11869-024-01584-5", target = "_blank"),
               ".")
           )
         )
@@ -1008,7 +956,9 @@ ui <- navbarPage("TinyData",
     h4("What AI did and what we did"),
     tableOutput("ai_table"),
     h4("Reflection"),
-    tableOutput("ai_reflection")
+    tableOutput("ai_reflection"),
+    h4("Contribution"),
+    tableOutput("ai_contribution")
   )
 )
 
@@ -1676,6 +1626,23 @@ server <- function(input, output, session) {
     }
   )
   
+  # Compare the scores of the selected photo and its best match
+  output$ex_scores_table <- renderTable({
+    result <- search_ex()
+    best <- result$top5[1]
+    k <- K_ex()
+    photo_scores <- result$scores
+    best_scores <- as.numeric(pca$x[best, seq_len(k)])
+
+    data.frame(
+      PC = paste0("PC", seq_len(k)),
+      `Your photo` = photo_scores,
+      `Best match` = best_scores,
+      Difference = photo_scores - best_scores,
+      check.names = FALSE
+    )
+  }, digits = 1, striped = TRUE, spacing = "xs", width = "100%")
+
   # ---- 2. Score map ----
   map_points <- reactive(
     {
@@ -1820,14 +1787,15 @@ server <- function(input, output, session) {
       v <- pca$rotation[, k]
       step <- 2 * pca$sdev[k] # 2 standard deviations of the PC k scores
       par(mfrow = c(1, 4))
-      draw_color(v, paste0("PC", k, " loadings"))
+      draw_color(v, paste0("PC", k, " Loadings"))
       draw(pca$center - step * v)
-      title("average - 2 SD", cex.main = 1.5)
+      title("Average - 2 SD", cex.main = 1.5)
       draw(pca$center)
-      title("average", cex.main = 1.5)
+      title("Average", cex.main = 1.5)
       draw(pca$center + step * v)
-      title("average + 2 SD", cex.main = 1.5)
-    }
+      title("Average + 2 SD", cex.main = 1.5
+            )    
+      }
   )
   
   # ---- 4. Rebuild ----
@@ -1835,16 +1803,25 @@ server <- function(input, output, session) {
     {
       chosen <- input_chosen()
       scores <- scores100()
-      list_K <- c(2, 10, 20, 50, 100)
+      list_K <- c(2, 10, K_ex(), 50, 100)
       par(mfrow = c(1, 6), mar = c(1, 1, 4, 1))
       draw(chosen$photo)
       title("Your photo", cex.main = 1.5)
       for (i in list_K)
       {
-        rebuild <- pca$center + pca$rotation[, 1:i] %*% scores[1:i]
+        rebuild <- pca$center + pca$rotation[, 1:i, drop = FALSE] %*% scores[1:i]
         draw(as.numeric(rebuild))
-        title(paste("K =", i), cex.main = 1.5)
-      }
+        title(
+          if (i == K_ex())
+            paste("Selected K =", i)
+          else
+            paste("K =", i),
+          cex.main = 1.5,
+          col.main = if (i == K_ex())
+            "#345675"
+          else
+            "black"
+        )      }
     }
   )
   
@@ -1866,27 +1843,9 @@ server <- function(input, output, session) {
   )
   
   # ---- 5. Choosing K ----
-  # leave-one-out accuracy, computed only the first time it is needed, then kept for every user
-  loo <- reactive(
-    {
-      if (is.null(loo_cache))
-      {
-        accuracy <- numeric(length(Ks_loo))
-        withProgress(message = "Leave-one-out 5-NN accuracy (fixed PCA)", value = 0,
-                     {
-                       for (j in seq_along(Ks_loo))
-                       {
-                         accuracy[j] <- loo_accuracy(Ks_loo[j])
-                         incProgress(1 / length(Ks_loo), detail = paste("K =", Ks_loo[j]))
-                       }
-                     }
-        )
-        loo_cache <<- data.frame(K = Ks_loo, accuracy = accuracy)
-      }
-      loo_cache
-    }
-  )
-  
+  # Use the precomputed fixed-PCA leave-one-out accuracy
+  loo <- reactive(loo_cache)
+
   k_choice <- reactive(
     {
       a <- loo()
@@ -1972,18 +1931,30 @@ server <- function(input, output, session) {
   our_search <- reactive({ our_results()[[our_index()]] })
 
   output$our_gallery <- renderPlot({
+    
     photos <- our_current_photos()
-    par(mfrow = c(ceiling(n_our / 6), 6), mar = c(0.5, 0.5, 2, 0.5))
+    
+    par(
+      mfrow = c(ceiling(n_our / 6), 6),
+      mar = c(0.5, 0.5, 2.5, 0.5)
+    )
+    
     for (i in seq_len(n_our))
     {
       draw(photos[i, ])
-      title(paste(our_name[i], our_category[i]), cex.main = 0.9)
+      
+      title(
+        paste(our_name[i], "-", our_category[i]),
+        cex.main = 1.6,
+        font.main = 2
+      )
     }
   })
 
   output$our_photo <- renderPlot({
-    par(mar = c(0, 0, 0, 0))
+    par(mar = c(0, 0, 2, 0))
     draw(our_current_photos()[our_index(), ])
+    title(our_files[our_index()])
   })
 
   output$our_best <- renderPlot({
@@ -1994,13 +1965,84 @@ server <- function(input, output, session) {
   })
 
   output$our_prediction_card <- renderUI({
-    pred <- our_search()$prediction
-    actual <- our_category[our_index()]
-    ok <- pred == actual
-    div(style = "background:#f5f5f5; padding:10px; border-radius:6px;",
-        strong(paste("Prediction:", pred, "| Actual:", actual, "|")),
-        span(if (ok) "Correct" else "Incorrect",
-             style = if (ok) "color:#37785d; font-weight:bold;" else "color:#a44c55; font-weight:bold;"))
+    
+    result <- our_search()
+    
+    prediction <- result$prediction
+    answer <- our_category[our_index()]
+    
+    if (answer == "Unknown")
+    {
+      status <- "Not evaluated"
+      status_color <- "#888888"
+      status_icon <- "question-circle"
+    }
+    else if (prediction == answer)
+    {
+      status <- "Correct"
+      status_color <- "#419675"
+      status_icon <- "check-circle"
+    }
+    else
+    {
+      status <- "Incorrect"
+      status_color <- "#C76B6B"
+      status_icon <- "times-circle"
+    }
+    
+    tags$div(
+      style = "
+      border:1px solid #ddd;
+      border-radius:8px;
+      padding:16px;
+      background:#fafafa;
+    ",
+      
+      fluidRow(
+        
+        column(
+          4,
+          p(
+            "Predicted category",
+            style = "color:#777; margin-bottom:5px;"
+          ),
+          h3(
+            prediction,
+            style = "margin:0; font-weight:600;"
+          )
+        ),
+        
+        column(
+          4,
+          p(
+            "Actual category",
+            style = "color:#777; margin-bottom:5px;"
+          ),
+          h3(
+            answer,
+            style = "margin:0; font-weight:600;"
+          )
+        ),
+        
+        column(
+          4,
+          p(
+            "Result",
+            style = "color:#777; margin-bottom:5px;"
+          ),
+          h3(
+            icon(status_icon),
+            status,
+            style = paste0(
+              "margin:0; font-weight:600; color:",
+              status_color, ";"
+            )
+          )
+        )
+        
+      )
+    )
+    
   })
 
   output$our_top5_cards <- renderUI({
@@ -2023,10 +2065,11 @@ server <- function(input, output, session) {
     result <- our_search()
     votes <- table(result$table$category)
     actual <- our_category[our_index()]
-    p(paste0("Top-5 votes: ", paste(names(votes), votes, sep = " = ", collapse = "; "),
-             ". ", if (result$prediction != actual)
-               "The winning category differs from the actual label. Pose, background or shape may contribute; the votes alone cannot establish the cause."
-             else "The winning category matches the actual label."))
+    helpText(
+      paste0("Top-5 votes: ", paste(names(votes), votes, sep = " = ", collapse = "; "), "."),
+      if (sum(votes == max(votes)) > 1) "Tied categories are resolved by the first category in the vote table." else NULL,
+      if (result$prediction != actual) "The winning category differs from the actual label. Pose, background or shape may contribute; the votes alone cannot establish the cause." else "The winning category matches the actual label."
+    )
   })
 
   our_all_table <- reactive({
@@ -2035,7 +2078,51 @@ server <- function(input, output, session) {
                Result = ifelse(prediction == our_category, "Correct", "Incorrect"))
   })
 
-  output$our_all <- renderTable({ our_all_table() }, striped = TRUE, spacing = "xs")
+  output$our_all <- renderUI({
+    
+    results <- our_all_table()
+    
+    tags$table(
+      class = "table table-striped table-condensed table-hover",
+      style = "width:100%;",
+      
+      tags$thead(
+        tags$tr(
+          tags$th("Photo"),
+          tags$th("Actual"),
+          tags$th("Prediction"),
+          tags$th("Result")
+        )
+      ),
+      
+      tags$tbody(
+        lapply(seq_len(nrow(results)), function(i) {
+          
+          result_color <- if (results$Result[i] == "Correct")
+          {
+            "#419675"
+          }
+          else
+          {
+            "#C76B6B"
+          }
+          
+          tags$tr(
+            tags$td(results$Photo[i]),
+            tags$td(results$Actual[i]),
+            tags$td(results$Prediction[i]),
+            tags$td(
+              results$Result[i],
+              style = paste0(
+                "color:", result_color,
+                "; font-weight:600;"
+              )
+            )
+          )
+        })
+      )
+    )
+  })
 
   output$our_performance <- renderUI({
     correct <- sum(our_all_table()$Result == "Correct")
@@ -2089,15 +2176,8 @@ server <- function(input, output, session) {
              " (", max(cm), " each). This describes errors in our small photo set, not population accuracy."))
   })
 
-  our_curves <- reactive({
-    if (is.null(our_curve_cache))
-    {
-      our_curve_cache <<- data.frame(K = our_K_grid,
-        Original = our_accuracy_curve(our_scores),
-        Mirrored = our_accuracy_curve(our_scores_mirror))
-    }
-    our_curve_cache
-  })
+  # Use the precomputed external photo accuracy curves
+  our_curves <- reactive(our_curve_cache)
 
   output$our_k_plot <- renderPlot({
     a <- our_curves()
@@ -2135,7 +2215,6 @@ server <- function(input, output, session) {
   })
 
   #end tab3
-
 
   #tab4 by us
   
@@ -2206,7 +2285,7 @@ server <- function(input, output, session) {
       data <- d1_data()
       result <- bike_by_group(data, input$d1_group)
       values <- result[[input$d1_measure]] # result[["daily"]] is the same as result$daily
-      barplot(values, names.arg = result$group, col = "#2AA3FF",
+      barplot(values, names.arg = result$group, col = "#587C9C",
         main = paste(measure_names[input$d1_measure], "by", input$d1_group))
     }
   )
@@ -2226,12 +2305,12 @@ server <- function(input, output, session) {
       data2 <- bike[bike$date == input$compare_date2, ]
       total1 <- sum_by(data1, "hour", 0:23)
       total2 <- sum_by(data2, "hour", 0:23)
-      plot(0:23, total1, type = "b", lty = 1, col = "#2AA3FF", ylim = range(c(total1, total2)),
+      plot(0:23, total1, type = "b", lty = 1, lwd = 2, col = "#587C9C", ylim = range(c(total1, total2)),
         xlab = "Hour", ylab = "Number of rentals")
-      lines(0:23, total2, type = "b", lty = 2, col = "orange")
+      lines(0:23, total2, type = "b", lty = 2, lwd = 2, col = "#C76B6B")
       legend("topleft",
         legend = c(as.character(input$compare_date1), as.character(input$compare_date2)),
-        lty = c(1, 2), col = c("#2AA3FF", "orange"))
+        lty = c(1, 2), lwd = 2, col = c("#587C9C", "#C76B6B"))
     }
   )
 
@@ -2246,11 +2325,11 @@ server <- function(input, output, session) {
       # total for each hour divided by the number of days = average for one day
       mean_week <- sum_by(data_week, "hour", 0:23) / length(unique(data_week$date))
       mean_end <- sum_by(data_end, "hour", 0:23) / length(unique(data_end$date))
-      plot(0:23, mean_week, type = "b", lty = 1, col = "#2AA3FF", ylim = range(c(mean_week, mean_end)),
+      plot(0:23, mean_week, type = "b", lty = 1, lwd = 2, col = "#587C9C", ylim = range(c(mean_week, mean_end)),
         xlab = "Hour", ylab = "Average rentals in one day", main = "Rentals by hour: weekday vs weekend")
-      lines(0:23, mean_end, type = "b", lty = 2, col = "orange")
+      lines(0:23, mean_end, type = "b", lty = 2, lwd = 2, col = "#C76B6B")
       legend("topleft", legend = c("Weekday (Mon-Fri)", "Weekend (Sat-Sun)"),
-        lty = c(1, 2), col = c("#2AA3FF", "orange"))
+        lty = c(1, 2), lwd = 2, col = c("#587C9C", "#C76B6B"))
     }
   )
 
@@ -2260,18 +2339,18 @@ server <- function(input, output, session) {
       month_rentals <- tapply(bike_air$rental_count, bike_air$month, mean)
       par(mar = c(5, 5, 3, 5)) # space on the right for the second axis
       # 1. bikes, with the axis on the left
-      plot(1:12, month_rentals, type = "b", pch = 16, lwd = 2, col = "#2AA3FF",
+      plot(1:12, month_rentals, type = "b", pch = 16, lwd = 2, col = "#587C9C",
         ylim = c(min(month_rentals), max(month_rentals) * 1.15), # space at the top for the legend
         xaxt = "n", xlab = "Month", ylab = "Mean rentals in one day",
         main = "Bikes and PM2.5, month by month (2020-2025)")
       axis(1, at = 1:12, labels = month.abb) # Jan, Feb, ... instead of 1, 2, ...
       # 2. PM2.5 on the same graph, with its own axis on the right
       par(new = TRUE) # the next plot is drawn on top of the first one
-      plot(1:12, month_pm25, type = "b", pch = 16, lwd = 2, col = "orange",
+      plot(1:12, month_pm25, type = "b", pch = 16, lwd = 2, col = "#C76B6B",
         ylim = c(min(month_pm25), max(month_pm25) * 1.15), axes = FALSE, xlab = "", ylab = "")
       axis(4) # axis on the right side
       mtext("Mean PM2.5 (µg/m³)", side = 4, line = 3) # name of the right axis
-      legend("top", legend = c("Bike rentals (left axis)", "PM2.5 (right axis)"), col = c("#2AA3FF", "orange"),
+      legend("top", legend = c("Bike rentals (left axis)", "PM2.5 (right axis)"), col = c("#587C9C", "#C76B6B"),
         lwd = 2, pch = 16, horiz = TRUE, bty = "n")
     }
   )
@@ -2295,9 +2374,9 @@ server <- function(input, output, session) {
       }
       model <- lm(y ~ x) # linear regression: the straight line closest to all the points
       slope <- coef(model)[2] # rentals gained (or lost) when PM2.5 goes up by 1
-      plot(x, y, pch = 16, col = adjustcolor("#2AA3FF", 0.3), xlab = x_name, ylab = y_name,
+      plot(x, y, pch = 16, col = adjustcolor("#587C9C", 0.3), xlab = x_name, ylab = y_name,
         main = paste("Slope =", round(slope), "rentals per 1 µg/m³ of PM2.5"))
-      abline(model, col = "orange", lwd = 3) # draw the regression line
+      abline(model, col = "#C76B6B", lwd = 3) # draw the regression line
     }
   )
 
@@ -2342,16 +2421,16 @@ server <- function(input, output, session) {
       {
         values[i, ] <- mean_by(daily[daily$year == years[i], ], "month", 1:12)
       }
-      colors <- colorRampPalette(c("lightblue", "darkblue"))(length(years)) # light = 2020, dark = 2025
+      colors <- colorRampPalette(c("#B8CFE3", "#345675"))(length(years)) # light = 2020, dark = 2025
       plot(1:12, mean_all, type = "l", lwd = 3, col = "black", ylim = c(min(values), max(values) * 1.3),
         xaxt = "n", xlab = "Month", ylab = pollutant_name(input$d2_pollutant),
         main = paste("Monthly mean of", pollutant_name(input$d2_pollutant)))
       axis(1, at = 1:12, labels = month.abb) # Jan, Feb, ... instead of 1, 2, ...
       for (i in 1:length(years))
       {
-        lines(1:12, values[i, ], col = colors[i])
+        lines(1:12, values[i, ], col = colors[i], lwd = 1.5)
       }
-      legend("top", legend = c("Mean", years), col = c("black", colors), lwd = c(3, rep(1, length(years))),
+      legend("top", legend = c("Mean", years), col = c("black", colors), lwd = c(3, rep(1.5, length(years))),
         horiz = TRUE, bty = "n", cex = 0.9)
     }
   )
@@ -2360,7 +2439,7 @@ server <- function(input, output, session) {
     {
       daily <- air_daily(input$d2_pollutant)
       values <- mean_by(daily, "day", 1:7) # Monday to Sunday
-      barplot(values, names.arg = week_days, col = c(rep("#2AA3FF", 5), "orange", "orange"),
+      barplot(values, names.arg = week_days, col = c(rep("#587C9C", 5), "#C76B6B", "#C76B6B"),
         ylab = pollutant_name(input$d2_pollutant),
         main = paste("Mean of", pollutant_name(input$d2_pollutant), "by day of the week"))
     }
@@ -2368,22 +2447,20 @@ server <- function(input, output, session) {
 
   output$d2_station_plot <- renderPlot(
     {
-      columns <- air_columns(input$d2_pollutant)
-      means <- rowMeans(air[, columns]) # mean of each station (= each line) over the 6 years
+      means <- air_station_means[[input$d2_pollutant]]
       o <- order(means) # from the cleanest to the most polluted
-      colors <- ifelse(air$road[o], "orange", "#2AA3FF") # orange for the road stations
+      colors <- ifelse(air$road[o], "#C76B6B", "#587C9C") # pink for the road stations
       par(mar = c(5, 13, 3, 1)) # big left margin for the station names
       barplot(means[o], names.arg = air$name[o], horiz = TRUE, las = 1, col = colors, cex.names = 0.85,
         xlab = pollutant_name(input$d2_pollutant),
         main = paste("Mean of", pollutant_name(input$d2_pollutant), "by station, 2020-2025"))
-      legend("bottomright", legend = c("Next to a big road", "Other station"), fill = c("orange", "#2AA3FF"))
+      legend("bottomright", legend = c("Next to a big road", "Other station"), fill = c("#C76B6B", "#587C9C"))
     }
   )
 
   output$d2_correlation <- renderTable(
     {
-      X <- as.matrix(air[, air_columns(input$d2_pollutant)]) # 49 stations x 2192 days
-      r <- cor(t(X)) # correlation between each pair of stations (49 x 49), t() puts the days in rows
+      r <- air_station_cor[[input$d2_pollutant]]
       pairs <- r[upper.tri(r)] # each pair only once (the table is symmetric)
       low <- which(r == min(r), arr.ind = TRUE)[1, ] # row and column of the lowest correlation
       result <- data.frame(
@@ -2394,32 +2471,120 @@ server <- function(input, output, session) {
       result
     }
   )
+  
+  output$d2_station_heatmap <- renderPlot(
+    {
+      r <- air_station_cor[[input$d2_pollutant]]
+
+      rownames(r) <- air$name
+      colnames(r) <- air$name
+      
+      colors <- colorRampPalette(
+        c("#B2182B", "white", "#2166AC")
+      )(100)
+      
+      heatmap(
+        r,
+        Rowv = NA,
+        Colv = NA,
+        scale = "none",
+        symm = TRUE,
+        col = colors,
+        breaks = seq(-1, 1, length.out = 101),
+        margins = c(11, 11),
+        cexRow = 0.65,
+        cexCol = 0.65,
+        main = paste(
+          "Station correlations:",
+          pollutant_name(input$d2_pollutant)
+        )
+      )
+    }
+  )
+  
+  output$d2_pollutant_heatmap <- renderPlot(
+    {
+      r <- air_pollutant_cor
+      
+      labels <- c(
+        "PM2.5", "PM10", "NO2",
+        "O3", "CO", "SO2"
+      )
+      
+      colors <- colorRampPalette(
+        c("#B2182B", "white", "#2166AC")
+      )(100)
+      
+      par(mar = c(5, 5, 3, 2))
+      
+      image(
+        1:6, 1:6,
+        r[, 6:1],
+        col = colors,
+        zlim = c(-1, 1),
+        axes = FALSE,
+        xlab = "",
+        ylab = "",
+        main = "Pollutant correlations",
+        asp = 1
+      )
+      
+      axis(1, at = 1:6, labels = labels)
+      axis(2, at = 1:6, labels = rev(labels), las = 1)
+      
+      for (i in 1:6)
+      {
+        for (j in 1:6)
+        {
+          text(
+            i, 7 - j,
+            round(r[i, j], 2),
+            col = ifelse(abs(r[i, j]) > 0.6,
+                         "white", "black"),
+            cex = 1.2
+          )
+        }
+      }
+      
+      mtext(
+        paste("Common dates:", air_common_days),
+        side = 1,
+        line = 3
+      )
+    }
+  )
 
   #end tab5
 
 
 
-  # AI tab: fill in the two tables. Keep the columns.
+  # AI use, reflections and contributions
   output$ai_table <- renderTable(data.frame(
     Tab = c(
-      "Shoe Search",
-      "Explain PCA",
-      "Our Shoes",
-      "Data 1"
+      "PCA",
+      "Data 1",
+      "Data 2",
+      "Streamlit"
     ),
     
     `What AI did` = c(
-      "AI helped us review and debug the Shiny code, improve the layout, and identify minor errors in the shoe search functions.",
-      "AI helped us review the PCA explanations and visualizations, including the score map, eigenshoes, PCA scores, and reconstruction plots.",
-      "AI helped us review the image preprocessing and matching code, fix errors, and improve how the matching and prediction results were displayed.",
-      "AI helped us review the filtering and visualization code, find minor errors, and improve the wording used to explain the descriptive results."
+      "AI helped us write, review and debug the PCA code, improve the layout, image preprocessing, matching functions and visualizations. It also helped us improve computational efficiency.",
+      
+      "AI helped us brainstorm, wrote part of the code, and we questioned it about our choices to check if we had forgotten something. It also reviewed the code and explained errors.",
+      
+      "AI helped us brainstorm, wrote part of the code, and we questioned it about our choices to see if we had missed anything.",
+      
+      "AI translated our R Shiny app into Streamlit, as asked, and helped us deploy the app."
     ),
     
     `What we did` = c(
-      "We implemented and tested the shoe search with catalogue, self-check, and uploaded photos, and decided how the results should be presented.",
-      "We selected the PCA steps to show, tested the visualizations with real inputs, and checked whether the explanations matched the actual results.",
-      "We photographed and labelled our own shoes, tested the matching results, adjusted the preprocessing, and evaluated the predictions.",
-      "We selected the research question and variables, prepared and checked the bike dataset, chose the filters and comparisons, and interpreted the results."
+      "We chose the structure and content of the PCA tab, photographed and labelled our own shoes, tested the matching and prediction results, and checked the PCA visualizations and explanations. We also tested the app and improved its usability.",
+      
+      "We chose the questions we wanted to answer (weekday vs weekend, bikes vs PM2.5 with control for season), wrote part of the code, checked every plot with the data and wrote the conclusions.",
+      
+      "We chose the questions and the direction of the analysis (time and location of pollution), so we could link it to Data 1. We also wrote part of the code, checked the results and interpreted them.",
+      
+      "We ran both apps, compared them tab by tab, fixed the differences and deployed the app."
     ),
     
     check.names = FALSE
@@ -2433,21 +2598,42 @@ server <- function(input, output, session) {
     ),
     
     Reflection = c(
-      "I used AI to structure my thinking, I explained my plans and asked Claude to criticise it, so I could improve it. I also used it to do some code reviews and to understand the server part of Shiny. It was not always right, he made some critics that were not justified, and it tends to complexify a lot of things.
+      "I used AI mostly for brainstorming and to question our choices on Data 1 and Data 2, to see if we had forgotten something. It also wrote part of the code, reviewed it, explained errors I did not understand and helped us deploy the app. But we decided ourselves which questions to answer and which direction to take with Data 2, so we could link it to Data 1. AI was not always right. Some of its critiques were not justified, and it often made things more complicated than needed. AI is good for short tasks, but it has trouble keeping the long-term goal in mind. It sometimes proposed code that worked but did not help us reach our goal, which was to link Data 2 to Data 1. So I learned to keep the final goal in mind myself and to check that each suggestion really helps.",
+      
+      "I used AI mainly for trying new ways of data analysis before we actually start to write the code. It helped me check the anticipated result and how much computation time it would take if we apply it actually, thereby saving us much time. But sometimes the result that AI anticipated was not same as the actual result. I learned the importance of double checking from this.
+I also used AI for the application UI design. At first I just tried building the design just by AI but the result wasn’t satisfying. So I searched for some references and told the AI what I want. I realized that giving clear orders is important.",
+      
+      "I used AI for brainstorming, data preprocessing, statistical analysis, coding and improving the Shiny app. It was especially helpful when I worked with high-dimensional image data and tried to reduce the loading time of the app. It also helped me understand unfamiliar code, find errors and consider different ways to visualize the results.
 
-But it was really useful to question my way of thinking, to review the code and understand some errors and test some edge cases.",
+However, AI sometimes misunderstood our existing code, suggested unnecessarily complicated solutions or gave interpretations that were not fully supported by the data. While working with satellite images, I also found that some images were completely black and needed to be excluded before further analysis. Through this project, I learned that checking data quality and understanding the analytical process are more important than simply generating code with AI. I also learned that I should not accept every suggestion from AI but decide whether it is actually useful for our project.",
       
-      "AI helped me find minor errors and typos that were difficult to spot. When we made the summary file of the bike usage data, AI also showed us how to check for changes we should not have made, such as adding 9 hours to every timestamp because of the difference between KST and UTC. However, AI also made mistakes. When it explained the scatter plot (score map) in the 'Explain PCA' tab, it told me that the best match can look farther away in the graph than it really is, but it was actually the opposite. This taught me that AI explanations can sound convincing even when they are wrong, so I now check its answers against the actual graph or data before I use them.",
-      
-      "I used AI mostly to review our Shiny app and to find errors in the code. It also helped me when I was not sure how to organize the layout or explain some of the PCA results.
-      
-      But AI was not always correct. Sometimes it misunderstood the code we already had or suggested changes that were more complicated than necessary. So I had to run the app many times and check the actual results myself. I think AI was useful for finding problems and giving ideas, but I learned that I still need to understand the code and check whether its suggestions really work.",
-      
-      "Claude wrote most of the code for my version of the three shoe tabs. My part was to run the app on my laptop, take photos of my own shoes and test them, fix the folders and files when it did not start, and put everything on my GitHub branch.
+      "I used AI for brainstorming, coding, reviewing errors and improving the Shiny app. It helped me understand unfamiliar code and simplify CSS styling. I also used online resources to learn how CSS and Shiny styling work.
 
-The AI made mistakes that showed up only when I ran the app with the real photos. The catalogue shoes came out sideways and the titles above the pictures were missing, even though the code looked fine. So I learned that I can’t trust code just because it looks finished. I have to run it, look at the result myself and be able to explain every step."
+However, AI sometimes misunderstood our existing code, changed more than I asked or suggested unnecessarily complicated solutions. I learned that AI suggestions should not be accepted without checking. It is important to understand the code, test the results myself and make sure that every change supports the actual goals of our project."
     )
   ))
+
+  output$ai_contribution <- renderTable(data.frame(
+    Member = c(
+      "Alex Arnaud BARRIOL",
+      "Gayeon Seo",
+      "Yunseo Yang",
+      "Khairullina, Afina"
+    ),
+    Contribution = c(
+      "At the beginning, we brainstormed with the whole team to choose the dataset, the questions we wanted to answer and the direction of every tab. Then we split the work. I worked with Afina on Data 1, Data 2 and the deployment. We worked together in calls, we wrote and reviewed the code together, chose the plots and discussed the results. We worked mostly on Data 1 (Explore, Weekday vs weekend, Pollution, Conclusion) and a bit on Data 2. We also deployed the app together.",
+      "I reorganized Explain PCA into five sub-tabs. I added an interactive score map, a closer view of each eigenshoe, and a comparison of explained variance, rebuild error and leave-one-out accuracy to suggest K. I saved the PCA results as .rds files instead of recomputing them at every start to make the app faster. I wrote the CSS for the app's design. 
+I also tried a PCA analysis of the satellite images. I subtracted the average image of the same month from each image to compare each day with its usual month. This showed a moderate relationship with PM2.5 and bike rentals, but we left it out of the final app because the criteria for judging and processing the data were not clear enough.",
+      "At the beginning, we brainstormed together to choose the datasets, research questions and direction of the project. After splitting the work, I mainly worked on improving the three PCA sub-tabs in the Shiny app. I improved the shoe search, PCA visualizations, prediction results and performance analysis.
+
+In addition, I preprocessed satellite images, extracted image features such as brightness, contrast and RGB values, and performed PCA. I also conducted correlation and regression analyses to explore the relationships between satellite images, air pollution and bike rentals while controlling for season. Although we decided not to include the satellite analysis in the final app, it was part of our exploratory analysis.
+
+Finally, I worked on reducing the loading time by storing precomputed results.",
+      "At the beginning, we brainstormed together to choose the dataset, research questions and direction of the project. After splitting the work, I mainly worked with Alex on Data 1, Data 2 and deployment. I contributed to the analysis, coding, selecting plots, checking results and discussing conclusions.
+
+In addition, I was responsible for the overall design of the Shiny app. I created the CSS file, replaced inline styles with CSS classes, styled all tabs (Explore, Weekday vs. Weekend, Pollution, PCA, Data 2 and AI), chose the colours, cards and layout, and tested the design to make sure the functionality remained unchanged."
+    )
+  ), striped = TRUE, width = "100%")
 }
 
 shinyApp(ui, server)
