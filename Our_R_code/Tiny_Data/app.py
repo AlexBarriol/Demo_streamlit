@@ -2,6 +2,7 @@
 # Same tabs, same data, same calculations. Run with:  streamlit run app.py
 import calendar
 import datetime as dt
+import io
 import os
 
 import matplotlib.pyplot as plt
@@ -305,8 +306,14 @@ def draw_color(ax, values, title="", fontsize=11):
         ax.set_title(title, fontsize=fontsize)
 
 
-def show(fig):
-    st.pyplot(fig)
+def show(fig, width=None):
+    # width = size in pixels on the page (None = as wide as the column)
+    if width is None:
+        st.pyplot(fig)
+    else:
+        buffer = io.BytesIO()
+        fig.savefig(buffer, format="png", bbox_inches="tight", dpi=150)
+        st.image(buffer, width=width)
     plt.close(fig)
 
 
@@ -624,7 +631,7 @@ def explain_pca_tab():
                 look = int(np.where(csv["id"].values == look_id)[0][0])
                 fig, ax = plt.subplots(figsize=(3, 3.2))
                 draw(ax, mX[look], f"ID {look_id} - {categories[look]}", 14)
-                show(fig)
+                show(fig, 220)
                 st.write(f"Scores: ({round(pca['x'][look, px - 1])}, {round(pca['x'][look, py - 1])})")
 
             with middle:
@@ -838,12 +845,12 @@ def our_shoes_tab():
                 st.markdown("#### Our photo")
                 fig, ax = plt.subplots(figsize=(2.4, 2.6))
                 draw(ax, photos[idx], our_pick, 9)
-                show(fig)
+                show(fig, 170)  # same size as in the R app
             with c2:
                 st.markdown("#### Best match")
                 fig, ax = plt.subplots(figsize=(2.4, 2.6))
                 draw(ax, mX[best], f"ID {csv['id'][best]} - {categories[best]}", 9)
-                show(fig)
+                show(fig, 170)
             st.markdown("#### Top 5 matches")
             top5_cards(our_search, width=90)
             votes = our_search["table"]["category"].value_counts().sort_index()
