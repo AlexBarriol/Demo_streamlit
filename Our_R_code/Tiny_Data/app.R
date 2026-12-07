@@ -331,6 +331,7 @@ Sys.setlocale("LC_TIME", "C") # month names in English on the date axis ("Jan", 
 # end of the code for tab4, part 2
 
 ui <- navbarPage("TinyData",
+  header = tags$link(rel = "stylesheet", href = "style.css"), # our style, in www/style.css
 
   # ---------------- PCA: three sub-tabs ----------------
   tabPanel("PCA",

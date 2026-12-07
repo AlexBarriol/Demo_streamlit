@@ -1,4 +1,4 @@
-install.packages(c("shiny", "magick", "rsconnect"))
+#install.packages(c("shiny", "magick", "rsconnect"))
 
 rsconnect::writeManifest()
 
