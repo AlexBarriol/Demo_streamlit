@@ -548,7 +548,9 @@ with tab1:
                     show(fig)
 
 # ---------------- Tab 2 : Explain PCA (PCA Explorer) ----------------
-with tab2:
+# a fragment: when one of its widgets changes, only this part is redrawn (much faster)
+@st.fragment
+def explain_pca_tab():
     st.header("PCA Explorer")
     st.write("How PCA turns the photo chosen in Shoe Search into K numbers, and how to choose K.")
     c, _ = st.columns([1, 2])
@@ -797,8 +799,12 @@ with tab2:
                          "saw, so the same data is not used both to choose K and to evaluate the model. PCA is fixed "
                          "during catalogue leave-one-out 5-NN evaluation.")
 
+with tab2:
+    explain_pca_tab()
+
 # ---------------- Tab 3 : Our Shoes ----------------
-with tab3:
+@st.fragment
+def our_shoes_tab():
     st.subheader("Our Shoes")
     st.write("Evaluate PCA matching on our own photos, not used to fit PCA.")
     side, main = st.columns([1, 3])
@@ -948,6 +954,9 @@ with tab3:
                     ax.axis("off")
             show(fig)
 
+with tab3:
+    our_shoes_tab()
+
 # ---------------- Tab 4 : Data 1 ----------------
 with tab_data1:
     st.header("Data 1")
@@ -961,7 +970,9 @@ with tab_data1:
     def set_value(key, value):
         st.session_state[key] = value
 
-    with d1a:
+    # a fragment: when one of its widgets changes, only this part is redrawn (much faster)
+    @st.fragment
+    def explore():
         side, main = st.columns([1, 3])
         with side.container(border=True):
             d1_year = st.slider("Years", 2020, 2025, (2020, 2025), key="d1_year")
@@ -1009,7 +1020,11 @@ with tab_data1:
                 st.dataframe(result[["group", "days", "rentals", "daily", "duration", "distance", "commute"]],
                              hide_index=True)
 
-    with d1b:
+    with d1a:
+        explore()
+
+    @st.fragment
+    def weekend():
         side, main = st.columns([1, 3])
         with side.container(border=True):  # filters only for the weekday / weekend graph
             d1w_year = st.slider("Years", 2020, 2025, (2020, 2025), key="d1w_year")
@@ -1040,23 +1055,33 @@ with tab_data1:
                 show(fig)
             st.write("Across the full dataset, weekday rentals show two peaks during morning and evening commuting "
                      "hours, while weekend rentals increase more gradually until late afternoon.")
-            st.divider()
-            st.subheader("Compare two dates")
-            st.write("Rentals hour by hour for two days you choose (for example a weekday and a holiday).")
-            c1, c2 = st.columns(2)
-            date1 = c1.date_input("Date 1", dt.date(2025, 1, 1), dt.date(2020, 1, 1), dt.date(2025, 12, 31))
-            date2 = c2.date_input("Date 2", dt.date(2025, 1, 2), dt.date(2020, 1, 1), dt.date(2025, 12, 31))
-            total1 = sum_by_hour(bike[bike["date"] == date1])
-            total2 = sum_by_hour(bike[bike["date"] == date2])
-            fig, ax = plt.subplots(figsize=(10, 4))
-            ax.plot(range(24), total1, "o-", lw=2, color=BLUE, label=str(date1))
-            ax.plot(range(24), total2, "o--", lw=2, color=PINK, label=str(date2))
-            ax.set_xlabel("Hour")
-            ax.set_ylabel("Number of rentals")
-            ax.legend(loc="upper left")
-            show(fig)
 
-    with d1c:
+    @st.fragment
+    def compare_dates():
+        st.subheader("Compare two dates")
+        st.write("Rentals hour by hour for two days you choose (for example a weekday and a holiday).")
+        c1, c2 = st.columns(2)
+        date1 = c1.date_input("Date 1", dt.date(2025, 1, 1), dt.date(2020, 1, 1), dt.date(2025, 12, 31))
+        date2 = c2.date_input("Date 2", dt.date(2025, 1, 2), dt.date(2020, 1, 1), dt.date(2025, 12, 31))
+        total1 = sum_by_hour(bike[bike["date"] == date1])
+        total2 = sum_by_hour(bike[bike["date"] == date2])
+        fig, ax = plt.subplots(figsize=(10, 4))
+        ax.plot(range(24), total1, "o-", lw=2, color=BLUE, label=str(date1))
+        ax.plot(range(24), total2, "o--", lw=2, color=PINK, label=str(date2))
+        ax.set_xlabel("Hour")
+        ax.set_ylabel("Number of rentals")
+        ax.legend(loc="upper left")
+        show(fig)
+
+    with d1b:
+        weekend()
+        _, right = st.columns([1, 3])
+        with right:
+            st.divider()
+            compare_dates()
+
+    @st.fragment
+    def pollution():
         st.subheader("Do people ride less on polluted days ?")
         st.write("Bike use depends strongly on the season (about 44,500 rentals a day in January, 135,000 in June), "
                  "and air pollution too. Here we put together the rentals of each day and the PM2.5 of the same day "
@@ -1115,6 +1140,9 @@ with tab_data1:
         st.caption("Controlling for year and month does not remove all possible confounding factors, such as "
                    "temperature, rainfall and holidays.")
 
+    with d1c:
+        pollution()
+
     with d1d:
         st.markdown("#### Conclusion")
         st.write("On weekdays, rentals peak at 8h (about 8,900) and 18h (about 11,600): 44 % of weekday rides start "
@@ -1135,7 +1163,8 @@ with tab_data1:
                  "cause.")
 
 # ---------------- Tab 5 : Data 2 ----------------
-with tab_data2:
+@st.fragment
+def data2_tab():
     st.header("Data 2")
     st.subheader("When and where is the air the most polluted in Seoul ?")
     st.write("Data: Seoul daily air pollution, 2020-2025, 49 measuring stations and 6 pollutants. About 1 % of the "
@@ -1281,6 +1310,9 @@ with tab_data2:
             st.markdown("We cannot test and prove that in winter the wind brings pollution from China and Mongolia "
                         "with our data, but many articles talk about it, like [this study on the sources of PM2.5 in "
                         "Seoul (Cheong et al., 2024)](https://link.springer.com/article/10.1007/s11869-024-01584-5).")
+
+with tab_data2:
+    data2_tab()
 
 # ---------------- Tab 6 : AI ----------------
 with tab_ai:
