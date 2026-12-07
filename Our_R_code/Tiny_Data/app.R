@@ -972,7 +972,7 @@ server <- function(input, output, session) {
         ),
         las = 2,
         col = c(
-          "blue",
+          "#2AA3FF",
           "orange"
         ),
         ylab = "score",
@@ -1290,7 +1290,7 @@ server <- function(input, output, session) {
       data <- d1_data()
       result <- bike_by_group(data, input$d1_group)
       values <- result[[input$d1_measure]] # result[["daily"]] is the same as result$daily
-      barplot(values, names.arg = result$group, col = "steelblue",
+      barplot(values, names.arg = result$group, col = "#2AA3FF",
         main = paste(input$d1_measure, "by", input$d1_group))
     }
   )
@@ -1310,12 +1310,12 @@ server <- function(input, output, session) {
       data2 <- bike[bike$date == input$compare_date2, ]
       total1 <- sum_by(data1, "hour", 0:23)
       total2 <- sum_by(data2, "hour", 0:23)
-      plot(0:23, total1, type = "b", lty = 1, col = "blue", ylim = range(c(total1, total2)),
+      plot(0:23, total1, type = "b", lty = 1, col = "#2AA3FF", ylim = range(c(total1, total2)),
         xlab = "Hour", ylab = "Number of rentals")
       lines(0:23, total2, type = "b", lty = 2, col = "orange")
       legend("topleft",
         legend = c(as.character(input$compare_date1), as.character(input$compare_date2)),
-        lty = c(1, 2), col = c("blue", "orange"))
+        lty = c(1, 2), col = c("#2AA3FF", "orange"))
     }
   )
 
