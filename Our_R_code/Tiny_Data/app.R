@@ -26,6 +26,7 @@ csv <- read.csv("shoes_meta.csv")
 labels <- read.csv("selfcheck/labels.csv")
 number <- formatC(csv$id, width = 4, flag = 0)
 files <- paste0("shoes/", number, ".png")
+addResourcePath("pca_catalogue", normalizePath("shoes", mustWork = TRUE))
 
 mX <- matrix(0, nrow = 2000, ncol = 4096)
 for (i in 1:2000)
@@ -65,40 +66,60 @@ draw_color <- function(values, name = "")
   title(name)
 }
 
+# beginning of our code for the PCA Explorer (computed once, when the app starts)
+cat_cols <- c(Boots = "#F4A3A8", Sandals = "#A8C66C", Shoes = "#74C9D4", Slippers = "#C9A0F5")
+
+variance <- pca$sdev^2 / sum(pca$sdev^2)
+cum_var <- cumsum(variance)
+
+# Average rebuild error
+n_shoes <- nrow(mX)
+remaining <- sum(pca$sdev^2) - cumsum(pca$sdev^2)
+cat_rmse <- sqrt(pmax(remaining[1:100], 0) * (n_shoes - 1) / n_shoes / 4096)
+
+# Leave-one-out 5-NN accuracy (fixed PCA)
+Ks_loo <- c(1, 2, 3, 5, 10, 15, 20, 30, 40, 50, 70, 100)
+loo_cache <- NULL
+
+loo_accuracy <- function(K)
+{
+  S <- pca$x[, 1:K, drop = FALSE]
+  sq <- rowSums(S^2)
+  D <- outer(sq, sq, "+") - 2 * tcrossprod(S)
+  diag(D) <- Inf
+  
+  prediction <- apply(
+    D, 1,
+    function(d)
+      names(which.max(table(csv$category[order(d)[1:5]])))
+  )
+  
+  mean(prediction == csv$category)
+}
+
+# end of the code for the PCA Explorer
+
+# Search using already computed PCA scores (shared by all tabs).
+search_scores <- function(scores_photo, K, id_excluded = 0)
+{
+  scores_photo <- scores_photo[1:K]
+  S <- pca$x[, 1:K, drop = FALSE]
+  difference <- sweep(S, 2, scores_photo, "-")
+  distance <- sqrt(rowSums(difference^2))
+  if (id_excluded > 0) distance[id_excluded] <- Inf
+  top5 <- order(distance)[1:5]
+  top5_better <- data.frame(id = csv$id[top5],
+    category = csv$category[top5], distance = round(distance[top5], 1))
+  final <- table(top5_better$category)
+  list(scores = scores_photo, top5 = top5, table = top5_better,
+       prediction = names(which.max(final)))
+}
+
 shoe_search <- function(photo, K, id_excluded)
 {
-  scores_photo <- as.numeric((photo - pca$center) %*% pca$rotation[, 1:K])
-
-  distance <- numeric(2000)
-  for (i in 1:2000)
-  {
-    if (i == id_excluded)
-    {
-      distance[i] <- Inf
-    }
-    else
-    {
-      shoes_score <- pca$x[i, 1:K]
-      difference <- shoes_score - scores_photo
-      distance[i] <-sqrt(sum(difference^2))
-    }
-  }
-
-
-  top5 <- order(distance)[1:5]
-
-  top5_better <- data.frame(id = csv$id[top5],
-    category = csv$category[top5],
-    distance = round(distance[top5], 1))
-
-  final <- table(top5_better$category)
-  final_prediction <- names(which.max(final))
-
-  result <- list(scores = scores_photo,
-    top5 = top5,
-    table = top5_better,
-    prediction = final_prediction)
-  return(result)
+  scores_photo <- as.numeric((photo - pca$center) %*%
+                               pca$rotation[, 1:K, drop = FALSE])
+  search_scores(scores_photo, K, id_excluded)
 }
 
 #end of the code pfor tab1
@@ -125,8 +146,9 @@ get_our_photo_number <- function(path, mirror)
   result
 }
 
-our_files <- list.files("our_shoes")
+our_files <- list.files("our_shoes", pattern = "\\.(jpg|jpeg|png)$", ignore.case = TRUE)
 n_our <- length(our_files)
+if (n_our == 0) stop("No photos found in our_shoes/")
 our_name <- character(n_our)
 our_category <- character(n_our)
 our_mX <- matrix(0, nrow = n_our, ncol = 4096)
@@ -142,14 +164,46 @@ for (i in 1:n_our)
   
   gc()
 }
+# Project each photo only once for each orientation.
+our_scores <- sweep(our_mX, 2, pca$center, "-") %*% pca$rotation[, 1:100]
+our_scores_mirror <- sweep(our_mX_mirror, 2, pca$center, "-") %*% pca$rotation[, 1:100]
+our_K_grid <- c(1, 2, 3, 5, 10, 15, 20, 30, 40, 50, 70, 100)
+our_curve_cache <- NULL
+
+# Accuracy across K: reuse cumulative squared distances for each photo.
+our_accuracy_curve <- function(scores)
+{
+  correct <- numeric(length(our_K_grid))
+  for (i in seq_len(n_our))
+  {
+    d2 <- numeric(nrow(csv))
+    for (k in 1:max(our_K_grid))
+    {
+      d2 <- d2 + (pca$x[, k] - scores[i, k])^2
+      if (k %in% our_K_grid)
+      {
+        top <- order(d2)[1:5]
+        pred <- names(which.max(table(csv$category[top])))
+        j <- match(k, our_K_grid)
+        correct[j] <- correct[j] + (pred == our_category[i])
+      }
+    }
+  }
+  100 * correct / n_our
+}
+
 # end of the code for tab3
 
 # beginning of our code for tab4 (Data 1)
 bike <- read.csv("bike_summary_2020_2025.csv")
 bike$date <- as.Date(bike$date) # "2025-01-01" becomes a real date (for the compare dates part)
 bike$month_name <- month.abb[bike$month] # 1 -> "Jan", 2 -> "Feb", ...
-bike$commute <- bike$hour %in% c(7, 8, 9, 17, 18, 19) # TRUE if the hour is a commute hour
+bike$commute <- bike$hour %in% c(7, 8, 9, 17, 18, 19) &
+  !(bike$weekday %in% c("Saturday", "Sunday")) # TRUE for a commute hour on a weekday (Mon-Fri)
 week_days <- c("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+# readable names for the graph title (measure_names["daily"] gives "Average daily rentals")
+measure_names <- c(daily = "Average daily rentals", duration = "Average duration (min)",
+  distance = "Average distance (km)", commute = "Commute-hour share (%)")
 
 # keep only the rows chosen with the filters
 bike_filter <- function(years, months, days, hours)
@@ -219,385 +273,730 @@ sum_by <- function(data, column, values)
 
 # end of the code for tab4
 
+# beginning of our code for tab5 (Data 2)
+air <- read.csv("seoul_pollution_wide.csv", fileEncoding = "UTF-8") # one line per station
+stations <- read.csv("stations.csv", fileEncoding = "UTF-8") # Korean name -> English name
+air$name <- stations$name[match(air$station, stations$station)] # English name of each station
+air$road <- grepl("-ro$|-daero$", air$name) # TRUE for a station next to a big road (ex: "Sinchon-ro")
+years <- 2020:2025
+# name shown in the menu = name used in the columns
+pollutants <- c("PM2.5 (µg/m³)" = "pm25", "PM10 (µg/m³)" = "pm10", "NO2 (ppm)" = "no2",
+  "O3 (ppm)" = "o3", "CO (ppm)" = "co", "SO2 (ppm)" = "so2")
+
+# the columns of one pollutant (ex: "pm25" -> "pm25_20200101", ..., "pm25_20251231")
+air_columns <- function(pollutant)
+{
+  columns <- names(air)[startsWith(names(air), paste0(pollutant, "_"))]
+  return(columns)
+}
+
+# one value per day for all of Seoul = mean of the 49 stations
+air_daily <- function(pollutant)
+{
+  columns <- air_columns(pollutant)
+  values <- colMeans(air[, columns]) # mean of each column (= each day)
+  dates <- as.Date(sub(paste0(pollutant, "_"), "", columns), "%Y%m%d") # "pm25_20200101" -> 2020-01-01
+  result <- data.frame(date = dates, value = values)
+  result$year <- as.numeric(format(dates, "%Y")) # 2020, ..., 2025
+  result$month <- as.numeric(format(dates, "%m")) # 1 = January, ..., 12 = December
+  result$day <- as.numeric(format(dates, "%u")) # 1 = Monday, ..., 7 = Sunday
+  return(result)
+}
+
+# mean of the values for each group (ex: column = "month", groups = 1:12 -> 12 means), like sum_by for the bikes
+mean_by <- function(data, column, groups)
+{
+  result <- numeric(length(groups))
+  for (i in 1:length(groups))
+  {
+    result[i] <- mean(data$value[data[[column]] == groups[i]])
+  }
+  return(result)
+}
+
+# name shown to the user (ex: "pm25" -> "PM2.5 (µg/m³)")
+pollutant_name <- function(pollutant)
+{
+  return(names(pollutants)[pollutants == pollutant])
+}
+
+# end of the code for tab5
+
+# beginning of our code for tab4, part 2: bikes and air pollution (it uses air_daily from tab5, so it comes after)
+daily_rentals <- aggregate(rental_count ~ date, data = bike, FUN = sum) # total rentals of each day
+bike_air <- merge(daily_rentals, air_daily("pm25"), by = "date") # one line per day: bikes and PM2.5 together
+names(bike_air)[names(bike_air) == "value"] <- "pm25" # clearer name for the PM2.5 column
+bike_air$period <- format(bike_air$date, "%Y-%m") # ex: "2024-01" = January 2024 (same month of the same year)
+Sys.setlocale("LC_TIME", "C") # month names in English on the date axis ("Jan", not "janv.")
+# end of the code for tab4, part 2
+
 ui <- navbarPage("TinyData",
+  header = tags$link(rel = "stylesheet", href = "style.css"), # our style, in www/style.css
 
-  # ---------------- Tab 1 : Shoe Search ----------------
-  tabPanel("Shoe Search",
-    h2("Shoe Search"),
-    sidebarLayout(
-      sidebarPanel(width = 3,
-        radioButtons("src", "Photo", c("Catalogue", "Self-check", "Upload"), inline = TRUE),
-        # only show the input that matches the choice above
-        conditionalPanel("input.src == 'Catalogue'",
-          numericInput("cat_id", "Catalogue id", 1, 1, 2000)),
-        conditionalPanel("input.src == 'Self-check'",
-          selectInput("sc_file", "Self-check photo", sprintf("selfcheck_%02d.png", 1:4))),
-        conditionalPanel("input.src == 'Upload'",
-          fileInput("photo", "Upload", accept = c(".jpg", ".jpeg", ".png"))),
-        sliderInput("K", "Number of PCs (K)", 1, 100, 20)
-      ),
-      mainPanel(
-        width = 9,
-        
-        h3("Best Match"),
-        plotOutput(
-          "four_photos",
-          height = "300px"
-        ),
-        
-        hr(),
-        
-        h3("Top 5"),
-        plotOutput(
-          "top5_photos",
-          height = "220px"
-        ),
-        tableOutput("top5"),
-        
-        hr(),
-        
-        h3("Prediction"),
-        h4(textOutput("prediction")),
-        
-        tags$div(
-          style = "height: 50px;"
-        )
-      )
-    )
-  ),
-
-  # ---------------- Tab 2 : Explain PCA ----------------
-  tabPanel(
-    "Explain PCA",
-    
-    tags$div(id = "pca-top"),
-    
-    h2("Explain PCA"),
-    
-    p(
-      "This tab shows how PCA represents the selected shoe and compares it with the catalogue."
-    ),
-    
-    sliderInput(
-      "K_tab2",
-      "Number of PCs (K)",
-      1, 100, 20
-    ),
-    
-    tags$div(
-      style = "margin-top: 10px; margin-bottom: 25px;",
-      
-      tags$a(
-        "Step 1",
-        href = "#step1",
-        class = "btn btn-default",
-        style = "margin-right: 8px;"
-      ),
-      
-      tags$a(
-        "Step 2",
-        href = "#step2",
-        class = "btn btn-default",
-        style = "margin-right: 8px;"
-      ),
-      
-      tags$a(
-        "Step 3",
-        href = "#step3",
-        class = "btn btn-default",
-        style = "margin-right: 8px;"
-      ),
-      
-      tags$a(
-        "Step 4",
-        href = "#step4",
-        class = "btn btn-default",
-        style = "margin-right: 8px;"
-      ),
-      
-      tags$a(
-        "Step 5",
-        href = "#step5",
-        class = "btn btn-default",
-        style = "margin-right: 8px;"
-      ),
-      
-      tags$a(
-        "Step 6",
-        href = "#step6",
-        class = "btn btn-default",
-        style = "margin-right: 8px;"
-      ),
-      
-      tags$a(
-        "More",
-        href = "#more",
-        class = "btn btn-default",
-      )
-    ),
-    
-    fluidRow(
-      column(6,
-             tags$div(id = "step1"),
-        h4("Step 1. Average shoe"), p("x̄: the average image of all 2,000 catalogue shoes."),
-        plotOutput("step_1", height = "260px")),
-      column(6,
-             tags$div(id = "step2"),
-        h4("Step 2. Photo − average"), p("x − x̄: the difference between the selected photo and the average shoe. Blue areas are darker than average, and red areas are brighter."),
-        plotOutput("step_2", height = "260px"))
-    ),
-    hr(),
-    tags$div(id = "step3"),
-    h4("Step 3. Score map"), p("Catalogue shoes are positioned by their PC1 and PC2 scores, with the selected photo highlighted."),
-    plotOutput("step_3", height = "450px"), # left: full map, right: zoom on the 30 nearest points
-    hr(),
-    tags$div(id = "step4"),
-    h4("Step 4. Eigenshoes"),
-    p("PC1 to PC10 as pictures: the loadings of each PC drawn as a 64 × 64 image (red = positive, blue = negative), with the share of variance it explains."),
-    plotOutput("step_4", height = "350px"),
-    hr(),
-    tags$div(id = "step5"),
-    h4("Step 5. Scores"), p("The selected shoe and its best match are compared using their first K PCA scores."),
-    plotOutput("step_5", height = "300px"),
-    div(style = "overflow-x: auto;", tableOutput("step_5_table")), # scroll if K is big
-    hr(),
-    tags$div(id = "step6"),
-    h4("Step 6. Rebuild"), p("The selected shoe is reconstructed with different numbers of principal components."),
-    plotOutput("step_6", height = "220px"),
-    hr(),
-    tags$div(id = "more"),
-    h4("More"),
-    p("The scree plot shows how much variance is explained by each principal component."),
-    plotOutput("more", height = "350px"),
-    
-    tags$a(
-      "Go to top",
-      href = "#pca-top",
-      style = "
-    color: #337ab7;
-    font-weight: 600;
-    display: inline-block;
-    margin-top: 20px;
-    margin-bottom: 30px;
-  "
-    )
-  ),
-
-  # ---------------- Tab 3 : Our Shoes ----------------
-  tabPanel(
-    "Our Shoes",
-    tags$div(id = "our-top"),
-    h2("Our Shoes"),
-    p("Can our app recognize real shoes it has never seen? Each member photographed 3 of their own shoes."),
-    h4("All our shoes (as the app sees them: grayscale, 64 × 64)"),
-    plotOutput("our_gallery", height = "450px"),
-    hr(),
-    sidebarLayout(
-      sidebarPanel(
-        width = 3,
-        
-        selectInput(
-          "our_pick",
-          "Choose a shoe",
-          our_files
-        ),
-        
-        checkboxInput(
-          "our_mirror",
-          "Mirror the photos (toe to the left, like the catalogue)",
-          FALSE
-        ),
-        
-        sliderInput(
-          "our_K",
-          "Number of PCs (K)",
-          1, 100, 20
-        )
-      ),
-      
-      mainPanel(
-        width = 9,
-        
-        h3("Best Match"),
-        
-        fluidRow(
-          column(
-            3,
-            h4("Our photo"),
+  # ---------------- PCA: three sub-tabs ----------------
+  tabPanel("PCA",
+    tabsetPanel(
+      id = "pca_subtab",
+      # ---------------- Tab 1 : Shoe Search ----------------
+      tabPanel("Shoe Search",
+        h2("Shoe Search"),
+        sidebarLayout(
+          sidebarPanel(width = 3,
+            radioButtons("src", "Photo", c("Catalogue", "Self-check", "Upload"), inline = TRUE),
+            # only show the input that matches the choice above
+            conditionalPanel(
+              "input.src == 'Catalogue'",
+              uiOutput("catalogue_selected"),
+              actionButton(
+                "open_catalogue",
+                "Choose a photo",
+                width = "100%"
+              )
+            ),
+            conditionalPanel("input.src == 'Self-check'",
+              selectInput("sc_file", "Self-check photo", sprintf("selfcheck_%02d.png", 1:4))),
+            conditionalPanel("input.src == 'Upload'",
+              fileInput("photo", "Upload", accept = c(".jpg", ".jpeg", ".png"))),
+            sliderInput("K", "Number of PCs (K)", 1, 100, 20),
+            
+            helpText(
+              "Controls how much image information is used to find similar shoes."
+            ),
+            
+            tags$details(
+              tags$summary(
+                "What is K?",
+                style = "color:#337ab7; cursor:pointer; font-weight:bold;"
+              ),
+              
+              br(),
+              
+              p("K is the number of principal components used to represent an image."),
+              
+              p(
+                strong("Smaller K:"),
+                "Uses the main features of the image and requires less computation."
+              ),
+              
+              p(
+                strong("Larger K:"),
+                "Retains more image information but does not necessarily improve classification accuracy."
+              ),
+              
+              p("Visit Explain PCA to explore how K affects the results.")
+            ),
+            
+            hr(),
+            
+            actionButton(
+              "reset_search",
+              "Reset Settings",
+              icon = icon("refresh"),
+              width = "100%"
+            )
+            
+          ),
+          mainPanel(
+            width = 9,
+            
+            h3("Prediction"),
+            uiOutput("prediction"),
+            
+            helpText(
+              "The prediction is based on the most common category among the five closest matches."
+            ),
+            
+            hr(),
+            
+            h3("Best Match"),
+            
+            helpText(
+              "The catalogue shoe with the smallest PCA distance from your selected photo."
+            ),
+            
+            
             plotOutput(
-              "our_photo",
-              height = "200px"
+              "four_photos",
+              height = "260px"
+            ),
+            
+            hr(),
+            
+            h3("Top 5 Matches"),
+            
+            helpText(
+              "Smaller distances indicate greater similarity in PCA space."
+            ),
+            
+            uiOutput("top5_cards"),
+            
+            hr(),
+            
+            checkboxInput(
+              "compare_K",
+              "Compare with another K",
+              value = FALSE
+            ),
+            
+            conditionalPanel(
+              "input.compare_K == true",
+              
+              h4("Compare different K values"),
+              
+              sliderInput(
+                "K_compare",
+                "Comparison K",
+                1, 100, 50,
+                width = "420px"
+              ),
+              
+              helpText(
+                "Compare the prediction and search rankings using different numbers of principal components."
+              ),
+              
+              tableOutput("K_comparison"),
+              
+              helpText(
+                "Changing K can affect the ranking and predicted category. A larger K does not always give a better prediction."
+              )
+            ),
+            
+            conditionalPanel(
+              "input.src == 'Upload'",
+              
+              hr(),
+              
+              tags$details(
+                tags$summary(
+                  "View Image Preprocessing",
+                  style = "color:#337ab7; cursor:pointer; font-weight:bold;"
+                ),
+                
+                br(),
+                
+                p(
+                  "The uploaded image is converted into a 64 x 64 grayscale image before matching."
+                ),
+                
+                plotOutput(
+                  "upload_comparison",
+                  height = "240px"
+                )
+              )
+            ),
+            
+            tags$div(
+              style = "height: 50px;"
+            )
+          )
+        )
+      ),
+
+      # ---------------- Tab 2 : Explain PCA (PCA Explorer) ----------------
+      tabPanel(
+        "Explain PCA",
+        h2("PCA Explorer"),
+        p("How PCA turns the photo chosen in Shoe Search into K numbers, and how to choose K."),
+        sliderInput(
+          "K_tab2",
+          "Number of PCs (K) used in this tab",
+          1, 100, 20,
+          width = "420px"
+        ),
+        
+        helpText(
+          "Change K to explore how dimensionality reduction affects image representation, reconstruction and classification."
+        ),
+        
+        tags$details(
+          tags$summary(
+            "What is K?",
+            style = "color:#337ab7; cursor:pointer; font-weight:bold;"
+          ),
+          
+          br(),
+          
+          p("Each shoe image contains 4,096 pixel values."),
+          
+          p("PCA represents these images using principal component scores. K determines how many scores are retained."),
+          
+          p("For example, K = 20 represents an image using 20 scores instead of 4,096 pixel values."),
+          
+          p("This tab has its own K setting, independent of Shoe Search.")
+        ),
+        
+        br(),
+        
+        tabsetPanel(
+          id = "ex_tabs",
+          type = "pills",
+          
+          tabPanel(
+            "1. Photo to scores",
+            br(),
+            p("PCA first removes the average shoe x̄. Each score is how much of one eigenshoe the photo contains:",
+              strong("score_k = v_k · (x − x̄)"), ". Blue = darker than the average shoe, red = brighter."),
+            plotOutput("ex_photo", height = "260px"),
+            h4("The K scores of your photo and of its best match"),
+            p("The search compares these numbers instead of the 4,096 pixels."),
+            plotOutput("ex_scores", height = "300px")
+          ),
+          
+          tabPanel(
+            "2. Score map",
+            br(),
+            
+            p(
+              "Each point represents a shoe. Shoes with similar PCA scores appear close together on the map."
+            ),
+            
+            p(
+              "The blue star represents your selected photo, and the black circles highlight its five closest matches."
+            ),
+            
+            fluidRow(
+              column(2,
+                     selectInput("pc_x", "x-axis", setNames(1:10, paste0("PC", 1:10)), 1),
+                     selectInput("pc_y", "y-axis", setNames(1:10, paste0("PC", 1:10)), 2),
+                     helpText("Move the mouse over a point to see the shoe.")
+              ),
+              column(7,
+                     plotOutput("ex_map", height = "480px",
+                                hover = hoverOpts("map_hover", delay = 80, delayType = "throttle"))
+              ),
+              column(3,
+                     h4("Shoe under the mouse"),
+                     plotOutput("ex_hover_photo", height = "220px"),
+                     textOutput("ex_hover_text")
+              )
+            ),
+            p(
+              strong("Note:"),
+              "The search uses all K scores, not only the two PCs on this map.",
+              "Points that look close here can still be far apart on the other PCs,",
+              "so the top 5 (black circles) are not always the nearest points on this map."
+            ),
+            
+            hr(),
+            
+            h3("Score Distribution by Category"),
+            
+            p(
+              "The following plots separate the four shoe categories to make their distributions easier to compare."
+            ),
+            
+            helpText(
+              "All four plots use the same axis ranges for a fair comparison."
+            ),
+            
+            plotOutput(
+              "ex_category_maps",
+              height = "650px"
+            ),
+            
+            tags$details(
+              tags$summary(
+                "How to interpret these plots",
+                style = "color:#337ab7; cursor:pointer; font-weight:bold;"
+              ),
+              
+              br(),
+              
+              p(
+                strong("Location:"),
+                "Compare where each category is located in the PCA space."
+              ),
+              
+              p(
+                strong("Spread:"),
+                "A wider distribution indicates greater variation along the selected principal components."
+              ),
+              
+              p(
+                strong("Overlap:"),
+                "Categories occupying similar regions may be more difficult to distinguish using these two PCs alone."
+              )
             )
           ),
           
-          column(
-            3,
-            h4("Best match"),
-            plotOutput(
-              "our_best",
-              height = "200px"
+          tabPanel(
+            "3. Eigenshoes",
+            br(),
+            p("Each eigenshoe is one PC: its 4,096 loadings drawn as a 64 × 64 image (red = positive, blue = negative).",
+              "A dark shoe pixel in a blue area raises the score, and one in a red area lowers it."),
+            plotOutput("ex_eigen_grid", height = "330px"),
+            hr(),
+            sliderInput("pc_pick", "Look closer at one PC", 1, 50, 1, width = "420px"),
+            p("Average shoe moved by −2 and +2 standard deviations along this PC: what changes when only this score changes."),
+            plotOutput("ex_eigen_big", height = "280px"),
+            
+            tags$details(
+              tags$summary(
+                "How to interpret these images",
+                style = "color:#337ab7; cursor:pointer; font-weight:bold;"
+              ),
+              
+              br(),
+              
+              p(
+                strong("PC loadings:"),
+                "Shows how each pixel contributes to the selected principal component."
+              ),
+              
+              p(
+                tags$span(
+                  "Red:", style = "color:#b2182b; font-weight:bold;"
+                ),
+                "Positive loading."
+              ),
+              
+              p(
+                tags$span(
+                  "Blue:", style = "color:#2166ac; font-weight:bold;"
+                ),
+                "Negative loading."
+              ),
+              
+              p(
+                strong("White:"),
+                "Near-zero loading."
+              ),
+              
+              p(
+                strong("Average - 2 SD:"),
+                "Decreases the selected PC score by two standard deviations."
+              ),
+              
+              p(
+                strong("Average:"),
+                "The mean image of all 2,000 catalogue shoes."
+              ),
+              
+              p(
+                strong("Average + 2 SD:"),
+                "Increases the selected PC score by two standard deviations."
+              ),
+              
+              p(
+                strong("How to interpret:"),
+                "Compare the three grayscale images to identify changes in shape, brightness, and other visual features."
+              ),
+              
+              helpText(
+                "Only the selected PC changes. All other PC scores remain zero."
+              )
+            )
+          ),
+          
+          tabPanel(
+            "4. Rebuild",
+            br(),
+            p("The photo rebuilt from the average shoe and the first K eigenshoes:", strong("x̂ = x̄ + Σ score_k v_k"), "."),
+            plotOutput("ex_rebuild", height = "230px"),
+            h4("Rebuild error by K"),
+            p("RMSE per pixel (0–255). The catalogue curve summarizes pooled pixel RMSE, not the error of each individual photo.",
+              "A photo the PCA never saw (Upload, self-check) usually stays higher: the 2,000 catalogue shoes cannot describe it as well."),
+            plotOutput("ex_rebuild_err", height = "320px")
+          ),
+          
+          tabPanel(
+            "5. Choosing K",
+            br(),
+            p("Three ways to judge K. The red line is the K of this tab."),
+            fluidRow(
+              column(4, plotOutput("ex_scree", height = "330px")),
+              column(4, plotOutput("ex_err_k", height = "330px")),
+              column(4, plotOutput("ex_acc_k", height = "330px"))
+            ),
+            uiOutput("ex_k_summary")
+          )
+        )
+      ),
+
+      # ---------------- Tab 3 : Our Shoes ----------------
+      tabPanel("Our Shoes",
+        h3("Our Shoes"),
+        p("Evaluate PCA matching on our own photos, not used to fit PCA."),
+        sidebarLayout(
+          sidebarPanel(width = 3,
+            selectInput("our_pick", "Choose a shoe", our_files),
+            checkboxInput("our_mirror", "Mirror photos horizontally", FALSE),
+            sliderInput("our_K", "Number of PCs (K)", 1, 100, 20),
+            helpText("K and mirror settings apply to the individual and overall results."),
+            helpText("The catalogue is the reference set. Our photos are a small external test set.")
+          ),
+          mainPanel(width = 9,
+            tabsetPanel(type = "pills",
+              tabPanel("Individual Search", br(),
+                uiOutput("our_prediction_card"),
+                fluidRow(
+                  column(6, h4("Our photo"), plotOutput("our_photo", height = "155px")),
+                  column(6, h4("Best match"), plotOutput("our_best", height = "155px"))
+                ),
+                h4("Top 5 matches"), uiOutput("our_top5_cards"),
+                uiOutput("our_match_note")
+              ),
+              tabPanel("Performance", br(),
+                uiOutput("our_performance"),
+                plotOutput("our_accuracy_plot", height = "72px"),
+                fluidRow(
+                  column(5, h4("Confusion matrix"),
+                    plotOutput("our_confusion", height = "265px"),
+                    helpText("Rows: actual category. Columns: predicted category.")),
+                  column(7, h4("Individual results"),
+                    div(style = "max-height:285px; overflow:auto;", tableOutput("our_all")))
+                ),
+                uiOutput("our_error_note")
+              ),
+              tabPanel("K & Mirror", br(),
+                fluidRow(
+                  column(8, h4("Accuracy across K"), plotOutput("our_k_plot", height = "300px")),
+                  column(4, h4("Mirror comparison"), plotOutput("our_mirror_plot", height = "300px"))
+                ),
+                textOutput("our_mirror_summary"),
+                helpText("The curves use selected K values. The bars use the current slider K. These results are descriptive; do not tune K on this test set and then claim independent test accuracy.")
+              ),
+              tabPanel("Gallery", br(),
+                h4("Our preprocessed photos"),
+                plotOutput("our_gallery", height = "340px")
+              )
             )
           )
-        ),
-        
-        hr(),
-        
-        h3("Top 5"),
-        
-        plotOutput(
-          "our_top5_photos",
-          height = "180px"
-        ),
-        
-        tableOutput("our_top5"),
-        
-        hr(),
-        
-        h3("Prediction"),
-        
-        h4(
-          textOutput("our_prediction")
-        ),
-        
-        tags$div(
-          style = "height: 50px;"
         )
       )
-    ),
-    
-    hr(),
-    
-    h3("How many of our shoes did the app get right?"),
-    h4(textOutput("our_score")),
-    tableOutput("our_all"),
-    
-    tags$a(
-      "Go to top",
-      href = "#our-top",
-      style = "
-    color: #337ab7;
-    font-weight: 600;
-    display: inline-block;
-    margin-top: 20px;
-    margin-bottom: 30px;
-  "
     )
   ),
 
   # ---------------- Tab 4 : Data 1 ----------------
   tabPanel("Data 1",
     h2("Data 1"),
-    tags$div(id = "data-top"),
-    h3("How does Ddareungyi usage change over time?"),
-    p("Seoul public bike rentals, 2020-2025, one line per hour for all of Seoul."),
-    sidebarLayout(
-      sidebarPanel(width = 3,
-        sliderInput("d1_year", "Years", 2020, 2025, c(2020, 2025), step = 1, sep = ""),
-        checkboxGroupInput(
-          "d1_month",
-          "Months",
-          month.abb,
-          month.abb,
-          inline = TRUE
-        ),
-        
-        fluidRow(
-          column(
-            6,
-            actionButton(
-              "month_all",
-              "Select all",
-              width = "100%"
-            )
+    h3("How do people use Ddareungyi, and do they ride less on polluted days ?"),
+    p("Data: Seoul public bike (Ddareungyi) rentals, 2020-2025, one line per hour for all of Seoul",
+      "(2,192 days, 52,586 lines). One rental = one bike taken by a user.",
+      "For each hour we have the number of rentals, the total duration (minutes) and the total distance (metres, shown in km).",
+      "22 hours are missing (most of them on 26-27 Aug 2020), so these days have slightly fewer rentals."),
+    tabsetPanel( # 4 sub-tabs inside Data 1
+
+      tabPanel("Explore",
+        sidebarLayout(
+          sidebarPanel(width = 3,
+            sliderInput("d1_year", "Years", 2020, 2025, c(2020, 2025), step = 1, sep = ""),
+            checkboxGroupInput(
+              "d1_month",
+              "Months",
+              month.abb,
+              month.abb,
+              inline = TRUE
+            ),
+      
+            fluidRow(
+              column(
+                6,
+                actionButton(
+                  "month_all",
+                  "Select all",
+                  width = "100%"
+                )
+              ),
+              column(
+                6,
+                actionButton(
+                  "month_none",
+                  "Clear all",
+                  width = "100%"
+                )
+              )
+            ),
+      
+            br(),
+      
+            checkboxGroupInput(
+              "d1_day",
+              "Weekdays",
+              week_days,
+              week_days,
+              inline = TRUE
+            ),
+      
+            fluidRow(
+              column(
+                6,
+                actionButton(
+                  "day_all",
+                  "Select all",
+                  width = "100%"
+                )
+              ),
+              column(
+                6,
+                actionButton(
+                  "day_none",
+                  "Clear all",
+                  width = "100%"
+                )
+              )
+            ),
+            sliderInput("d1_hour", "Hours", 0, 23, c(0, 23), step = 1),
+            radioButtons("d1_group",
+              "Group by",
+              c("Year" = "year", "Month" = "month", "Weekday" = "weekday", "Hour" = "hour")),
+            radioButtons("d1_measure", "Show in graph", c("Average daily rentals" = "daily",
+                "Average duration (min)" = "duration",
+                "Average distance (km)" = "distance",
+                "Commute-hour share (%)" = "commute")),
+            helpText("Commute hours: 07-09h and 17-19h, Monday to Friday only.",
+              "Share = commute rides / all rides of the selection.")
           ),
-          column(
-            6,
-            actionButton(
-              "month_none",
-              "Clear all",
-              width = "100%"
-            )
+          mainPanel(width = 9,
+            h4("Result for the selection"),
+            tableOutput("d1_total"),
+            plotOutput("d1_plot", height = "320px"),
+            tableOutput("d1_table")
           )
-        ),
-        
-        br(),
-        
-        checkboxGroupInput(
-          "d1_day",
-          "Weekdays",
-          week_days,
-          week_days,
-          inline = TRUE
-        ),
-        
-        fluidRow(
-          column(
-            6,
-            actionButton(
-              "day_all",
-              "Select all",
-              width = "100%"
-            )
-          ),
-          column(
-            6,
-            actionButton(
-              "day_none",
-              "Clear all",
-              width = "100%"
-            )
-          )
-        ),
-        sliderInput("d1_hour", "Hours", 0, 23, c(0, 23), step = 1),
-        radioButtons("d1_group",
-          "Group by",
-          c("Year" = "year", "Month" = "month", "Weekday" = "weekday", "Hour" = "hour")),
-        radioButtons("d1_measure", "Show in graph", c("Average daily rentals" = "daily",
-            "Average duration (min)" = "duration",
-            "Average distance (km)" = "distance",
-            "Commute-hour share (%)" = "commute")),
-        helpText("Commute hours: 07-09h and 17-19h.")
+        )
       ),
-      mainPanel(width = 9,
-        h4("Result for the selection"),
-        tableOutput("d1_total"),
-        plotOutput("d1_plot", height = "320px"),
-        tableOutput("d1_table")
+
+      tabPanel("Weekday vs weekend",
+        sidebarLayout(
+          sidebarPanel(width = 3, # filters only for the weekday / weekend graph
+            sliderInput("d1w_year", "Years", 2020, 2025, c(2020, 2025), step = 1, sep = ""),
+            checkboxGroupInput("d1w_month", "Months", month.abb, month.abb, inline = TRUE)
+          ),
+          mainPanel(width = 9,
+            h3("Weekday or weekend ?"),
+            p("Average rentals at each hour, on a weekday and on a weekend day. It uses the years and months chosen on the left."),
+            plotOutput("weekend_plot", height = "350px"),
+            hr(),
+            h3("Compare two dates"),
+            p("Rentals hour by hour for two days you choose (for example a weekday and a holiday)."),
+            fluidRow(
+              column(6,
+                dateInput("compare_date1", "Date 1", value = "2025-01-01", min = "2020-01-01", max = "2025-12-31")),
+              column(6,
+                dateInput("compare_date2", "Date 2", value = "2025-01-02", min = "2020-01-01", max = "2025-12-31"))
+            ),
+            plotOutput("compare_dates_plot", height = "350px")
+          )
+        )
+      ),
+
+      tabPanel("Pollution",
+        h3("Do people ride less on polluted days ?"),
+        p("Bike use depends strongly on the season (about 44,500 rentals a day in January, 135,000 in June), and air pollution too.",
+          "Here we put together the rentals of each day and the PM2.5 of the same day (mean of the 49 stations, from Data 2)."),
+        plotOutput("bike_air_month_plot", height = "450px"),
+        p("Mean of each month over 2020-2025. At first sight, the curves go in opposite directions: more PM2.5, fewer bikes.",
+          "But look at July and August: the air is clean, yet bike use drops (probably the heat and the rainy season).",
+          "And in March, the most polluted month, bike use is already rising.",
+          "Bikes seem to follow the season, not the pollution. The linear regression below checks it.",
+          "(With two axes, how close the curves look depends on the scales, so we only read the directions.)"),
+        h4("Linear regression: rentals explained by PM2.5"),
+        p("Each point is one day. The orange line is the linear regression, the straight line closest to all the points:",
+          "its slope says how many rentals we gain or lose when PM2.5 goes up by 1 µg/m³.",
+          "With \"Control for season\", each day is compared to the mean of its own month (same month, same year),",
+          "so the season cannot create the link."),
+        checkboxInput("d1_season", "Control for season", FALSE),
+        plotOutput("bike_air_plot", height = "450px"),
+        p("Without control, the slope is negative (-445): more pollution, fewer bikes. With the season controlled, it becomes positive (+562),",
+          "and it is positive every year from 2020 to 2025. So the season is a confounder: it changes both the pollution and the bike use.",
+          "We cannot say that pollution reduces bike use. Rain could explain the rest (it cleans the air and stops cyclists),",
+          "but we have no weather data to check it."),
+      ),
+
+      tabPanel("Conclusion",
+        h4("Conclusion"),
+        p("On weekdays, rentals peak at 8h (about 8,900) and 18h (about 11,600):",
+          "44 % of weekday rides start in commute hours. On weekends there is no peak, use grows slowly until 17h,",
+          "and rides are longer (27 min and 2.9 km, against 21 min and 2.4 km on weekdays).",
+          "So Ddareungyi is mainly a commute tool on weekdays and a leisure ride on weekends."),
+        p("Rentals almost doubled until 2023 (23.7 M to 44.9 M) and rides became shorter (about 31 to 21 minutes),",
+          "then rentals dropped in 2025 (37.4 M).",
+          "But the weekday commute-hour share kept growing every year (29 % in 2020 to 35 % in 2025):",
+          "the drop is smaller for commute trips than for the other rides."),
+        p("Air pollution does not explain bike use: fewer bikes on polluted days is mostly a season effect.",
+          "At the same season, more polluted days even have slightly more rentals (+562 per µg/m³ of PM2.5)."),
+        h4("Limits"),
+        p("We only have totals for all of Seoul, hour by hour: no stations, no users and no reason for each trip.",
+          "Commute hours are an approximation (a ride at 18h on a Tuesday can be a leisure ride).",
+          "2020 and 2021 were affected by COVID-19, and our data cannot explain the drop in 2025.",
+          "We have no weather data (rain, temperature), so other confounders remain: a regression shows a link, not a cause."),
       )
-    ),
-    hr(),
-    h3("Compare two dates"),
-    p("Rentals hour by hour for two days you choose (for example a weekday and a holiday)."),
-    fluidRow(
-      column(6,
-        dateInput("compare_date1", "Date 1", value = "2025-01-01", min = "2020-01-01", max = "2025-12-31")),
-      column(6,
-        dateInput("compare_date2", "Date 2", value = "2025-01-02", min = "2020-01-01", max = "2025-12-31"))
-    ),
-    plotOutput("compare_dates_plot", height = "350px"),
-    hr(),
-    h4("Why it matters"),
-    p("Rentals almost doubled from 2020 to 2023 (23.7 M to 44.9 M), while the average ride became shorter (about 31 to 21 minutes)",
-      "and a larger share of rides happened in commute hours (37 % to 42 %). Ddareungyi is moving from a leisure ride",
-      "to a short everyday trip, which matters for where and when bikes need to be available."),
-    h4("How it helps our next analysis"),
-    p("Usage depends strongly on the hour, weekday and season. When we link the bike data to other data",
-      "(air quality, satellite images or news), we should compare the same hour, weekday and month,",
-      "so these patterns are not mistaken for the effect we want to measure."),
-    tags$a(
-      "Go to top",
-      href = "#data-top",
-      style = "
-    color: #337ab7;
-    font-weight: 600;
-    display: inline-block;
-    margin-top: 20px;
-    margin-bottom: 30px;
-  "
     )
   ),
 
-  # ---------------- Tab 5 : AI ----------------
+  # ---------------- Tab 5 : Data 2 ----------------
+  tabPanel("Data 2",
+    h2("Data 2"),
+    h3("When and where is the air the most polluted in Seoul ?"),
+    p("Data: Seoul daily air pollution, 2020-2025, 49 measuring stations and 6 pollutants.",
+      "About 1 % of the values were missing: we filled them with the usual level of the station",
+      "plus the gap of the whole city that day."),
+    p("We focus mainly on PM2.5 (fine particles smaller than 2.5 micrometres), the most dangerous pollutant here:",
+      "the particles are so small that they go deep into the lungs, and the finest ones can even pass into the blood."),
+    sidebarLayout(
+      sidebarPanel(width = 3,
+        selectInput("d2_pollutant", "Pollutant", pollutants)
+      ),
+      mainPanel(width = 9,
+        tabsetPanel( # 4 sub-tabs inside Data 2
+
+          tabPanel("Overview",
+            h4("First look at the data"),
+            p("The value of each station on 1 January of each year (first 10 stations out of 49)."),
+            tableOutput("d2_preview"),
+            h4("Most and least polluted days"),
+            p("For each day, we take the mean of the 49 stations, then we keep the highest and the lowest day."),
+            tableOutput("d2_extremes")
+          ),
+
+          tabPanel("Time",
+            h4("Month by month"),
+            p("Mean of each month: one thin line per year, and the thick black line is the mean of the 6 years.",
+              "If the lines have the same shape, the season repeats every year."),
+            plotOutput("d2_month_plot", height = "380px"),
+            p("The worst season for PM2.5 is winter and early spring (January to March),",
+              "which can be explained by heating: most homes burn gas to stay warm, and part of the electricity comes from coal power plants.",
+              "In winter, the wind also brings pollution from China and Mongolia, where the air is very polluted."),
+            h4("Day of the week"),
+            p("Mean of each day of the week, from Monday to Sunday. The weekend is in orange."),
+            plotOutput("d2_weekday_plot", height = "320px"),
+            p("We can see that the PM2.5 level does not really depend on the day of the week: all the days are quite the same.",
+              "So it is not really related to home-to-work trips.")
+          ),
+
+          tabPanel("Location",
+            h4("Where is the air the most polluted ?"),
+            p("Mean of each station over the 6 years, from the cleanest (bottom) to the most polluted (top).",
+              "Stations next to a big road (\"-ro\" or \"-daero\") are in orange."),
+            plotOutput("d2_station_plot", height = "800px"),
+            h4("Do all neighbourhoods move together ?"),
+            p("The dataset contains 49 lines, one for each of the 49 pollution stations, and 13,152 columns, one per day and per pollutant.",
+              "There are 6 pollutants: PM2.5, PM10, NO2, O3, CO and SO2. The data goes from 2020 to 2025, the same years as the bike dataset.",
+              "So there are many more columns than lines: the data is high-dimensional."),
+            p("Correlation between two stations over the 2,192 days: 1 = they always go up and down together, 0 = no link."),
+            tableOutput("d2_correlation")
+          ),
+
+          tabPanel("Conclusion",
+            h4("Conclusion"),
+            p("PM2.5 pollution is mostly a winter and early spring problem. It could be explained by heating,",
+              "and also by the wind that comes from Mongolia and China."),
+            p("Over the week, PM2.5 does not change much. On the contrary, NO2 drops by 25 % on Sundays,",
+              "because it is directly related to traffic, which PM2.5 is not."),
+            p("For PM2.5, all the stations go up and down together (mean correlation of 0.94): the pollution of the whole city moves as one.",
+              "This is why in Data 1 we used the mean of all the stations: it represents the whole city very well."),
+            p("We cannot test and prove that in winter the wind brings pollution from China and Mongolia with our data,",
+              "but many articles talk about it, like ",
+              tags$a("this study on the sources of PM2.5 in Seoul (Cheong et al., 2024)",
+                href = "https://link.springer.com/article/10.1007/s11869-024-01584-5", target = "_blank"),
+              ".")
+          )
+        )
+      )
+    )
+  ),
+
+  # ---------------- Tab 6 : AI ----------------
   tabPanel("AI",
     h2("AI"),
     h4("Ethics statement"),
@@ -615,15 +1014,349 @@ ui <- navbarPage("TinyData",
 
 server <- function(input, output, session) {
   # output$result <- renderText("TODO")
+  
+  # Catalogue photo selection
+  
+  catalogue_row <- reactiveVal(1L)
+  catalogue_page <- reactiveVal(1L)
+  catalogue_highlight <- reactiveVal(0L)
+  catalogue_category <- reactiveVal("All")
+  
+  page_size <- 24L
+  
+  # Filter catalogue photos by category
+  catalogue_rows <- reactive({
+    if (catalogue_category() == "All")
+    {
+      1:nrow(csv)
+    }
+    else
+    {
+      which(csv$category == catalogue_category())
+    }
+  })
+  
+  # Calculate the number of pages
+  page_count <- reactive({
+    ceiling(length(catalogue_rows()) / page_size)
+  })
+  
+  # Display the currently selected photo
+  output$catalogue_selected <- renderUI({
+    i <- catalogue_row()
+    
+    tagList(
+      tags$img(
+        src = paste0("pca_catalogue/", basename(files[i])),
+        alt = paste("Selected shoe", csv$id[i]),
+        style = "width:100%; max-width:140px; display:block; margin:8px auto;"
+      ),
+      p(
+        strong(csv$category[i]),
+        br(),
+        paste("Catalogue ID:", csv$id[i]),
+        style = "text-align:center;"
+      )
+    )
+  })
+  
+  # Open the photo selection window
+  observeEvent(input$open_catalogue, {
+    
+    catalogue_category("All")
+    catalogue_highlight(0L)
+    catalogue_page(ceiling(catalogue_row() / page_size))
+    
+    showModal(
+      modalDialog(
+        title = "Choose a catalogue photo",
+        p("Browse by category or find a specific photo by ID."),
+        
+        fluidRow(
+          column(5,
+                 selectInput(
+                   "catalogue_filter",
+                   "Category",
+                   choices = c("All", sort(unique(csv$category))),
+                   selected = "All",
+                   width = "100%"
+                 )
+          ),
+          
+          column(4,
+                 numericInput(
+                   "catalogue_id_search",
+                   "Catalogue ID",
+                   value = csv$id[catalogue_row()],
+                   min = min(csv$id),
+                   max = max(csv$id),
+                   step = 1,
+                   width = "100%"
+                 )
+          ),
+          
+          column(3,
+                 div(
+                   style = "padding-top:25px;",
+                   actionButton(
+                     "catalogue_find",
+                     "Find photo",
+                     width = "100%"
+                   )
+                 )
+          )
+        ),
+        
+        hr(style = "margin:8px 0 16px;"),
+        
+        # Page navigation
+        fluidRow(
+          column(2,
+                 actionButton(
+                   "catalogue_prev10",
+                   "<<",
+                   width = "100%"
+                 )
+          ),
+          
+          column(2,
+                 actionButton(
+                   "catalogue_prev",
+                   "<",
+                   width = "100%"
+                 )
+          ),
+          
+          column(4,
+                 div(
+                   style = "text-align:center; padding-top:7px;",
+                   textOutput("catalogue_page_label")
+                 )
+          ),
+          
+          column(2,
+                 actionButton(
+                   "catalogue_next",
+                   ">",
+                   width = "100%"
+                 )
+          ),
+          
+          column(2,
+                 actionButton(
+                   "catalogue_next10",
+                   ">>",
+                   width = "100%"
+                 )
+          )
+        ),
+        
+        br(),
+        
+        uiOutput("catalogue_gallery"),
+        
+        size = "l",
+        easyClose = TRUE,
+        footer = modalButton("Close")
+      )
+    )
+  })
+  
+  # Change the category filter
+  observeEvent(input$catalogue_filter, {
+    
+    if (input$catalogue_filter == catalogue_category())
+    {
+      return()
+    }
+    
+    catalogue_category(input$catalogue_filter)
+    catalogue_page(1L)
+    catalogue_highlight(0L)
+    
+  }, ignoreInit = TRUE)
+  
+  # Previous page
+  observeEvent(input$catalogue_prev, {
+    catalogue_page(max(1L, catalogue_page() - 1L))
+  })
+  
+  # Next page
+  observeEvent(input$catalogue_next, {
+    catalogue_page(min(page_count(), catalogue_page() + 1L))
+  })
+  
+  # Move back 10 pages
+  observeEvent(input$catalogue_prev10, {
+    catalogue_page(max(1L, catalogue_page() - 10L))
+  })
+  
+  # Move forward 10 pages
+  observeEvent(input$catalogue_next10, {
+    catalogue_page(min(page_count(), catalogue_page() + 10L))
+  })
+  
+  # Find a photo by catalogue ID
+  observeEvent(input$catalogue_find, {
+    
+    id <- input$catalogue_id_search
+    i <- match(id, csv$id)
+    
+    if (is.na(i))
+    {
+      showNotification(
+        "Please enter a valid catalogue ID.",
+        type = "error"
+      )
+    }
+    else
+    {
+      catalogue_category("All")
+      
+      updateSelectInput(
+        session,
+        "catalogue_filter",
+        selected = "All"
+      )
+      
+      catalogue_highlight(i)
+      
+      catalogue_page(
+        ceiling(i / page_size)
+      )
+    }
+  })
+  
+  # Current page number
+  output$catalogue_page_label <- renderText({
+    paste(
+      "Page", catalogue_page(), "of", page_count(),
+      "|", length(catalogue_rows()), "photos"
+    )
+  })
+  
+  # Display catalogue photos
+  output$catalogue_gallery <- renderUI({
+    
+    rows <- catalogue_rows()
+    
+    first <- (catalogue_page() - 1L) * page_size + 1L
+    last <- min(first + page_size - 1L, length(rows))
+    
+    visible_rows <- rows[first:last]
+    
+    tags$div(
+      style = "display:grid; grid-template-columns:repeat(6,minmax(0,1fr)); gap:8px;",
+      
+      lapply(visible_rows, function(i) {
+        
+        tags$button(
+          type = "button",
+          
+          onclick = sprintf(
+            "Shiny.setInputValue('catalogue_click', %d, {priority: 'event'});",
+            i
+          ),
+          
+          style = paste0(
+            if (i == catalogue_highlight())
+              "background:#eaf4ff; border:3px solid #337ab7;"
+            else if (i == catalogue_row())
+              "background:white; border:2px solid #337ab7;"
+            else
+              "background:white; border:1px solid #ddd;",
+            
+            "border-radius:6px; padding:8px; cursor:pointer;"
+          ),
+          
+          tags$img(
+            src = paste0("pca_catalogue/", basename(files[i])),
+            alt = paste("Shoe", csv$id[i]),
+            style = "width:100%; max-width:96px; display:block; margin:auto;"
+          ),
+          
+          tags$div(
+            style = "font-weight:bold; font-size:14px;",
+            csv$category[i]
+          ),
+          
+          tags$div(
+            style = "color:#777; font-size:12px;",
+            paste("ID", csv$id[i])
+          )
+        )
+      })
+    )
+  })
+  
+  # Select a photo and close the window
+  observeEvent(input$catalogue_click, {
+    
+    i <- as.integer(input$catalogue_click)
+    
+    req(
+      length(i) == 1L,
+      !is.na(i),
+      i >= 1L,
+      i <= nrow(csv)
+    )
+    
+    catalogue_row(i)
+    catalogue_highlight(0L)
+    removeModal()
+  })
 
+  # Restore default search settings
+  observeEvent(input$reset_search, {
+    
+    updateRadioButtons(
+      session,
+      "src",
+      selected = "Catalogue"
+    )
+    
+    updateSliderInput(
+      session,
+      "K",
+      value = 20
+    )
+    
+    updateSelectInput(
+      session,
+      "sc_file",
+      selected = "selfcheck_01.png"
+    )
+    
+    updateCheckboxInput(
+      session,
+      "compare_K",
+      value = FALSE
+    )
+    
+    updateSliderInput(
+      session,
+      "K_compare",
+      value = 50
+    )
+    
+    catalogue_row(1L)
+    catalogue_page(1L)
+    catalogue_category("All")
+    catalogue_highlight(0L)
+    
+  })
+  
   input_chosen <- reactive(
     {
       if (input$src == "Catalogue")
       {
-        photo <- mX[input$cat_id, ]
-        id_excluded <- input$cat_id
-        true_category <- csv$category[input$cat_id]
+        i <- catalogue_row()
+        
+        photo <- mX[i, ]
+        id_excluded <- i
+        true_category <- csv$category[i]
       }
+      
       else if (input$src == "Self-check")
       {
         photo <- get_photo_number(paste0("selfcheck/", input$sc_file))
@@ -650,580 +1383,763 @@ server <- function(input, output, session) {
       result
     }
   )
+  
   output$four_photos <- renderPlot(
     {
       chosen <- input_chosen()
       result <- search()
       best <- result$top5[1]
-      scores <- result$scores
-      rebuild <- pca$center + pca$rotation[, 1:input$K, drop = FALSE] %*% scores # drop = FALSE : works also for K = 1
-
+      
       par(
-        mfrow = c(1, 4),
-        mar = c(1, 1, 4, 1)
+        mfrow = c(1, 2),
+        mar = c(1, 1, 3, 1)
       )
       
       draw(chosen$photo)
       title(
-        "Your photo",
-        cex.main = 1.6
+        "Your photo (64 x 64)",
+        cex.main = 1.3
       )
       
       draw(mX[best, ])
       title(
         paste(
-          "Closest: ID",
+          "Best match: ID",
           csv$id[best],
           "-",
           csv$category[best]
         ),
-        cex.main = 1.6
-      )
-      
-      draw(as.numeric(rebuild))
-      title(
-        paste("Rebuilt with K =", input$K),
-        cex.main = 1.6
-      )
-      
-      draw(pca$center)
-      title(
-        "Average shoe",
-        cex.main = 1.6
+        cex.main = 1.3
       )
     }
   )
 
-  output$top5 <- renderTable(
+  # Compare the original and preprocessed uploaded images
+  output$upload_comparison <- renderPlot(
     {
-      result <- search()
-      result$table
-    }
-  )
-
-  output$top5_photos <- renderPlot(
-    {
-      result <- search()
+      req(input$src == "Upload", input$photo)
       
-      par(
-        mfrow = c(1, 5),
-        mar = c(1, 1, 4, 1)
-      )
-      
-      for (i in result$top5)
-      {
-        draw(mX[i, ])
-        
-        title(
-          paste("ID", csv$id[i], "-", csv$category[i]),
-          cex.main = 1.6
-        )
-      }
-    }
-  )
-
-
-  output$prediction <- renderText(
-    {
-      result <- search()
-      
-      prediction <- result$prediction
-      chosen <- input_chosen()
-      answer <- chosen$true_category
-      
-      if (answer == "Unknown")
-      {
-        paste(
-          "Prediction:", prediction,
-          "| Answer: Unknown"
-        )
-      }
-      else
-      {
-        paste(
-          "Prediction:", prediction,
-          "| Answer:", answer,
-          "|",
-          ifelse(
-            prediction == answer,
-            "Correct",
-            "Incorrect"
-          )
-        )
-      }
-    }
-  )
-
-  #tab2 by us
-
-  output$step_1 <- renderPlot(
-    {
-      draw(pca$center)
-    }
-  )
-
-  output$step_2 <- renderPlot(
-    {
-      photo_chosen <- input_chosen()
-      
-      difference <- photo_chosen$photo - pca$center
+      original <- image_read(input$photo$datapath)
+      processed <- input_chosen()$photo
       
       par(
         mfrow = c(1, 2),
-        mar = c(1, 1, 4, 1)
+        mar = c(1, 1, 3, 1)
       )
       
-      # original photo
-      draw(photo_chosen$photo)
-      title(
-        "Original photo",
-        cex.main = 1.3
-      )
+      plot(as.raster(original))
+      title("Original uploaded photo")
       
-      # photo - average
-      max_difference <- max(abs(difference))
+      draw(processed)
+      title("Preprocessed (64 x 64)")
+    }
+  )
+  
+  # Display the five closest matches as cards
+  output$top5_cards <- renderUI({
+    
+    result <- search()
+    
+    tags$div(
+      style = "display:grid;
+             grid-template-columns:repeat(auto-fit,minmax(120px,1fr));
+             gap:10px;",
       
-      colors <- colorRampPalette(
-        c(
-          "#3B6EDC",
-          "white",
-          "#E45756"
+      lapply(1:5, function(rank) {
+        
+        i <- result$top5[rank]
+        
+        tags$div(
+          style = paste0(
+            "text-align:center;
+           border-radius:8px;
+           padding:12px;",
+            
+            if (rank == 1)
+              "border:2px solid #337ab7; background:#f0f7ff;"
+            else
+              "border:1px solid #ddd; background:white;"
+          ),
+          
+          h4(
+            paste("#", rank),
+            style = "margin-top:0;"
+          ),
+          
+          tags$img(
+            src = paste0(
+              "pca_catalogue/",
+              basename(files[i])
+            ),
+            alt = paste("Shoe", csv$id[i]),
+            style = "width:100%; max-width:140px;"
+          ),
+          
+          h4(csv$category[i]),
+          
+          p(
+            paste("ID:", csv$id[i]),
+            style = "color:#777;"
+          ),
+          
+          p(
+            strong("Distance: "),
+            result$table$distance[rank]
+          ),
+          
+          if (rank == 1)
+            tags$div(
+              "Best Match",
+              style = "color:#337ab7; font-weight:bold;"
+            )
         )
-      )(101)
-      
-      color_index <- round(
-        (difference + max_difference) /
-          (2 * max_difference) * 100
-      ) + 1
-      
-      difference_image <- matrix(
-        colors[color_index],
-        64,
-        64
-      )
-      
-      plot(
-        as.raster(difference_image)
-      )
-      
-      title(
-        "Photo - average",
-        cex.main = 1.3
-      )
-    }
-  )
+      })
+    )
+  })
 
-  output$step_3 <- renderPlot(
+  # Compare search results using different K values
+  output$K_comparison <- renderTable({
+    
+    req(input$compare_K)
+    
+    chosen <- input_chosen()
+    
+    current <- search()
+    
+    comparison <- shoe_search(
+      chosen$photo,
+      input$K_compare,
+      chosen$id_excluded
+    )
+    
+    result <- data.frame(
+      Result = c("Prediction", paste("Rank", 1:5)),
+      
+      Current = c(
+        current$prediction,
+        paste(
+          current$table$id,
+          current$table$category,
+          sep = " - "
+        )
+      ),
+      
+      Comparison = c(
+        comparison$prediction,
+        paste(
+          comparison$table$id,
+          comparison$table$category,
+          sep = " - "
+        )
+      )
+    )
+    
+    names(result) <- c(
+      "Result",
+      paste("K =", input$K, "(Current)"),
+      paste("K =", input$K_compare, "(Comparison)")
+    )
+    
+    result
+    
+  }, striped = TRUE, bordered = TRUE)
+  
+  output$prediction <- renderUI({
+    
+    result <- search()
+    chosen <- input_chosen()
+    
+    prediction <- result$prediction
+    answer <- chosen$true_category
+    
+    if (answer == "Unknown")
     {
-      pc1 <- pca$x[, 1]
-      pc2 <- pca$x[, 2]
-      
-      category_colors <- c(
-        "Boots"    = "#F4A3A8",  # pastel pink
-        "Sandals"  = "#A8C66C",  # pastel green
-        "Shoes"    = "#74C9D4",  # pastel cyan
-        "Slippers" = "#C9A0F5"   # pastel purple
-      )
-      
-      point_colors <- category_colors[csv$category]
-      
-      photo_chosen <- input_chosen()
-      
-      result <- photo_chosen$photo - pca$center
-      pc1_photo_chosen <- sum(result * pca$rotation[, 1])
-      pc2_photo_chosen <- sum(result * pca$rotation[, 2])
-      
-      par(mfrow = c(1, 2)) # 2 graphs side by side
-      
-      # graph 1 : all the 2000 shoes
-      plot(
-        pc1,
-        pc2,
-        col = point_colors,
-        pch = 16,
-        cex = 0.6,
-        main = "PC1 - PC2 score map",
-        xlab = "PC1",
-        ylab = "PC2"
-      )
-      
-      points(
-        pc1_photo_chosen,
-        pc2_photo_chosen,
-        pch = 21,
-        cex = 2.5,
-        lwd = 3,
-        col = "navy",
-        bg = "white"
-      )
-      
-      text(
-        pc1_photo_chosen,
-        pc2_photo_chosen,
-        "Selected",
-        pos = 4,
-        col = "navy"
-      )
-      
-      legend(
-        "topright",
-        legend = names(category_colors),
-        col = category_colors,
-        pch = 16
-      )
-      
-      # graph 2 : zoom on the 30 shoes closest to our photo (on PC1 and PC2 only)
-      distance <- sqrt(
-        (pc1 - pc1_photo_chosen)^2 +
-          (pc2 - pc2_photo_chosen)^2
-      )
-      
-      near <- order(distance)[1:30]
-      
-      plot(
-        pc1[near],
-        pc2[near],
-        col = point_colors[near],
-        pch = 16,
-        cex = 1.5,
-        xlim = range(c(pc1[near], pc1_photo_chosen)),
-        ylim = range(c(pc2[near], pc2_photo_chosen)),
-        xlab = "PC1",
-        ylab = "PC2",
-        main = "30 nearest points"
-      )
-      
-      points(
-        pc1_photo_chosen,
-        pc2_photo_chosen,
-        pch = 21,
-        cex = 2.5,
-        lwd = 3,
-        col = "navy",
-        bg = "white"
-      )
-      
-      text(
-        pc1_photo_chosen,
-        pc2_photo_chosen,
-        "Selected",
-        pos = 4,
-        col = "navy"
-      )
+      status <- "Not evaluated"
+      status_color <- "#888888"
+      status_icon <- "question-circle"
     }
-  )
-
-  output$step_4 <- renderPlot(
+    else if (prediction == answer)
     {
-      variance <- summary(pca)$importance[2, ]
+      status <- "Correct"
+      status_color <- "#419675"
+      status_icon <- "check-circle"
+    }
+    else
+    {
+      status <- "Incorrect"
+      status_color <- "#C76B6B"
+      status_icon <- "times-circle"
+    }
+    
+    tags$div(
+      style = "
+      border:1px solid #ddd;
+      border-radius:8px;
+      padding:16px;
+      background:#fafafa;
+    ",
       
-      par(mfrow = c(2, 5)) #10 first PC, on 2 rows of 5
-      
-      for (i in 1:10)
-      {
-        draw_color(
-          pca$rotation[, i],
-          paste0(
-            "PC",
-            i,
-            " (",
-            round(100 * variance[i], 1),
-            "%)"
+      fluidRow(
+        
+        column(
+          4,
+          p(
+            "Predicted category",
+            style = "color:#777; margin-bottom:5px;"
+          ),
+          h3(
+            prediction,
+            style = "margin:0; font-weight:600;"
           )
+        ),
+        
+        column(
+          4,
+          p(
+            "Actual category",
+            style = "color:#777; margin-bottom:5px;"
+          ),
+          h3(
+            answer,
+            style = "margin:0; font-weight:600;"
+          )
+        ),
+        
+        column(
+          4,
+          p(
+            "Result",
+            style = "color:#777; margin-bottom:5px;"
+          ),
+          h3(
+            icon(status_icon),
+            status,
+            style = paste0(
+              "margin:0; font-weight:600; color:",
+              status_color, ";"
+            )
+          )
+        )
+        
+      )
+    )
+    
+  })
+
+  #tab2 by us (PCA Explorer)
+  
+  # K used in this tab. To share the Shoe Search K later, change only this line to input$K
+  K_ex <- reactive(input$K_tab2)
+  
+  # one search for the whole tab (photo chosen in Shoe Search, K of this tab)
+  search_ex <- reactive(
+    {
+      chosen <- input_chosen()
+      shoe_search(chosen$photo, K_ex(), chosen$id_excluded)
+    }
+  )
+  
+  # the first 100 scores of the photo (for the rebuild tab)
+  scores100 <- reactive(
+    {
+      chosen <- input_chosen()
+      as.numeric((chosen$photo - pca$center) %*% pca$rotation[, 1:100])
+    }
+  )
+  
+  # ---- 1. Photo to scores ----
+  output$ex_photo <- renderPlot(
+    {
+      chosen <- input_chosen()
+      par(mfrow = c(1, 3), mar = c(1, 1, 4, 1))
+      draw(chosen$photo)
+      title("Your photo", cex.main = 1.6)
+      draw(pca$center)
+      title("Average shoe", cex.main = 1.6)
+      draw_color(chosen$photo - pca$center, "Photo - average")
+    }
+  )
+  
+  output$ex_scores <- renderPlot(
+    {
+      result <- search_ex()
+      best <- result$top5[1]
+      nb <- min(K_ex(), 20) # at most 20 bars, otherwise too thin
+      both <- rbind(result$scores[1:nb], pca$x[best, 1:nb])
+      barplot(both, beside = TRUE, names.arg = paste0("PC", 1:nb), las = 2,
+              col = c("#587C9C", "#B8C2CC"), border = NA, ylab = "score",
+              legend.text = c("Your photo", paste("Best match: ID", csv$id[best])),
+              args.legend = list(x = "topright", bty = "n"))
+      abline(h = 0)
+      title(paste0("First ", nb, " of the K = ", K_ex(), " scores  |  distance using all K: ",
+                   result$table$distance[1]))
+    }
+  )
+  
+  # ---- 2. Score map ----
+  map_points <- reactive(
+    {
+      px <- as.numeric(input$pc_x)
+      py <- as.numeric(input$pc_y)
+      data.frame(row = 1:nrow(csv), id = csv$id, category = csv$category,
+                 x = pca$x[, px], y = pca$x[, py])
+    }
+  )
+  
+  output$ex_map <- renderPlot(
+    {
+      px <- as.numeric(input$pc_x)
+      py <- as.numeric(input$pc_y)
+      validate(need(px != py, "Choose two different PCs."))
+      
+      points_df <- map_points()
+      point_colors <- cat_cols[csv$category]
+      difference <- input_chosen()$photo - pca$center
+      photo_x <- sum(difference * pca$rotation[, px]) # score of the photo on the x-axis PC
+      photo_y <- sum(difference * pca$rotation[, py])
+      top <- search_ex()$top5
+      
+      par(mar = c(5, 5, 2, 1))
+      plot(points_df$x, points_df$y, col = adjustcolor(point_colors, 0.7), pch = 16, cex = 0.7,
+           xlab = paste0("PC", px, " (", round(100 * variance[px], 1), "% of variance)"),
+           ylab = paste0("PC", py, " (", round(100 * variance[py], 1), "% of variance)"))
+      points(points_df$x[top], points_df$y[top], pch = 21, cex = 1.8, lwd = 2, col = "black", bg = point_colors[top])
+      points(photo_x, photo_y, pch = 8, cex = 2.5, lwd = 3, col = "navy")
+      legend("topright", bty = "n",
+             legend = c(names(cat_cols), "Your photo", paste0("Top 5 (K = ", K_ex(), ")")),
+             col = c(cat_cols, "navy", "black"), pch = c(16, 16, 16, 16, 8, 21))
+    }
+  )
+  
+  # Score distribution by shoe category
+  output$ex_category_maps <- renderPlot(
+    {
+      px <- as.numeric(input$pc_x)
+      py <- as.numeric(input$pc_y)
+      
+      validate(
+        need(px != py, "Choose two different PCs.")
+      )
+      
+      points_df <- map_points()
+      
+      # Same axis ranges for all categories
+      x_range <- range(points_df$x)
+      y_range <- range(points_df$y)
+      
+      categories <- names(cat_cols)
+      
+      par(
+        mfrow = c(2, 2),
+        mar = c(4, 4, 3, 1)
+      )
+      
+      for (category in categories)
+      {
+        selected <- points_df[
+          points_df$category == category,
+        ]
+        
+        plot(
+          selected$x,
+          selected$y,
+          
+          xlim = x_range,
+          ylim = y_range,
+          
+          col = adjustcolor(cat_cols[category], 0.75),
+          pch = 16,
+          cex = 0.8,
+          
+          main = paste0(
+            category,
+            " (n = ",
+            nrow(selected),
+            ")"
+          ),
+          
+          xlab = paste0("PC", px),
+          ylab = paste0("PC", py)
+        )
+        
+        abline(
+          h = 0,
+          v = 0,
+          col = "grey80",
+          lty = 2
         )
       }
     }
   )
-
-  output$step_5 <- renderPlot(
+  
+  # the catalogue shoe nearest to the mouse
+  hovered <- reactive(
     {
-      photo_chosen <- input_chosen()
-      
-      result <- shoe_search(
-        photo_chosen$photo,
-        input$K_tab2,
-        photo_chosen$id_excluded
-      )
-      
-      scores <- result$scores
-      best <- result$top5[1]
-      
-      scores_best <- pca$x[
-        best,
-        1:input$K_tab2
-      ]
-      
-      nb <- min(
-        input$K_tab2,
-        20
-      )
-      
-      both <- rbind(
-        scores[1:nb],
-        scores_best[1:nb]
-      )
-      
-      barplot(
-        both,
-        beside = TRUE,
-        names.arg = paste0(
-          "PC",
-          1:nb
-        ),
-        las = 2,
-        col = c(
-          "#2AA3FF",
-          "orange"
-        ),
-        ylab = "score",
-        legend.text = c(
-          "Your photo",
-          "Best match"
-        )
-      )
-      
-      abline(h = 0)
-      
-      title(
-        paste(
-          "Distance using all K =",
-          input$K_tab2,
-          "scores :",
-          result$table$distance[1]
-        )
-      )
+      nearPoints(map_points(), input$map_hover, xvar = "x", yvar = "y", maxpoints = 1, threshold = 8)
     }
   )
-
-  output$step_5_table <- renderTable(
+  
+  output$ex_hover_photo <- renderPlot(
     {
-      photo_chosen <- input_chosen()
-      
-      result <- shoe_search(
-        photo_chosen$photo,
-        input$K_tab2,
-        photo_chosen$id_excluded
-      )
-      
-      scores <- round(
-        result$scores,
-        1
-      )
-      
-      score_table <- data.frame(
-        t(scores)
-      )
-      
-      names(score_table) <- paste0(
-        "PC",
-        1:input$K_tab2
-      )
-      
-      score_table
+      shoe <- hovered()
+      req(nrow(shoe) == 1)
+      par(mar = c(1, 1, 3, 1))
+      draw(mX[shoe$row, ])
+      title(paste("ID", shoe$id, "-", shoe$category), cex.main = 1.4)
     }
   )
-
-  output$step_6 <- renderPlot(
+  
+  output$ex_hover_text <- renderText(
     {
-      photo_chosen <- input_chosen()
-      result <- shoe_search(photo_chosen$photo, 100, 0)
-      scores <- result$scores
-      par(mfrow = c(1, 5))
+      shoe <- hovered()
+      if (nrow(shoe) == 0)
+      {
+        "No shoe under the mouse."
+      }
+      else
+      {
+        paste0("Scores: (", round(shoe$x), ", ", round(shoe$y), ")")
+      }
+    }
+  )
+  
+  # ---- 3. Eigenshoes ----
+  output$ex_eigen_grid <- renderPlot(
+    {
+      par(mfrow = c(2, 5))
+      for (i in 1:10)
+      {
+        draw_color(pca$rotation[, i], paste0("PC", i, " (", round(100 * variance[i], 1), "%)"))
+      }
+    }
+  )
+  
+  output$ex_eigen_big <- renderPlot(
+    {
+      k <- input$pc_pick
+      v <- pca$rotation[, k]
+      step <- 2 * pca$sdev[k] # 2 standard deviations of the PC k scores
+      par(mfrow = c(1, 4))
+      draw_color(v, paste0("PC", k, " loadings"))
+      draw(pca$center - step * v)
+      title("average - 2 SD", cex.main = 1.5)
+      draw(pca$center)
+      title("average", cex.main = 1.5)
+      draw(pca$center + step * v)
+      title("average + 2 SD", cex.main = 1.5)
+    }
+  )
+  
+  # ---- 4. Rebuild ----
+  output$ex_rebuild <- renderPlot(
+    {
+      chosen <- input_chosen()
+      scores <- scores100()
       list_K <- c(2, 10, 20, 50, 100)
+      par(mfrow = c(1, 6), mar = c(1, 1, 4, 1))
+      draw(chosen$photo)
+      title("Your photo", cex.main = 1.5)
       for (i in list_K)
       {
         rebuild <- pca$center + pca$rotation[, 1:i] %*% scores[1:i]
         draw(as.numeric(rebuild))
-        title(
-          paste("K =", i),
-          cex.main = 1.6
-        )
+        title(paste("K =", i), cex.main = 1.5)
       }
     }
   )
-
-  output$more <- renderPlot(
+  
+  output$ex_rebuild_err <- renderPlot(
     {
-      factoextra::fviz_eig(pca, ncp = 30) # I tried 100 but way too much
+      difference <- input_chosen()$photo - pca$center
+      scores <- scores100()
+      # what is left after K PCs: |x - mean|^2 minus the squared scores we keep
+      photo_rmse <- sqrt(pmax(sum(difference^2) - cumsum(scores^2), 0) / 4096)
+      
+      plot(1:100, cat_rmse, type = "l", lwd = 2, col = "grey40",
+           ylim = c(0, max(c(cat_rmse, photo_rmse))),
+           xlab = "Number of PCs (K)", ylab = "RMSE per pixel (0-255)")
+      lines(1:100, photo_rmse, lwd = 2, col = "#2166ac")
+      abline(v = K_ex(), col = "red", lty = 2)
+      legend("topright", bty = "n", lwd = 2, col = c("grey40", "#2166ac"),
+             legend = c("Catalogue average", "Your photo"))
     }
   )
-
-
+  
+  # ---- 5. Choosing K ----
+  # leave-one-out accuracy, computed only the first time it is needed, then kept for every user
+  loo <- reactive(
+    {
+      if (is.null(loo_cache))
+      {
+        accuracy <- numeric(length(Ks_loo))
+        withProgress(message = "Leave-one-out 5-NN accuracy (fixed PCA)", value = 0,
+                     {
+                       for (j in seq_along(Ks_loo))
+                       {
+                         accuracy[j] <- loo_accuracy(Ks_loo[j])
+                         incProgress(1 / length(Ks_loo), detail = paste("K =", Ks_loo[j]))
+                       }
+                     }
+        )
+        loo_cache <<- data.frame(K = Ks_loo, accuracy = accuracy)
+      }
+      loo_cache
+    }
+  )
+  
+  k_choice <- reactive(
+    {
+      a <- loo()
+      list(
+        k80 = which(cum_var >= 0.80)[1],
+        k90 = which(cum_var >= 0.90)[1],
+        best_k = a$K[which.max(a$accuracy)],
+        best_acc = max(a$accuracy),
+        k_small = a$K[which(a$accuracy >= max(a$accuracy) - 0.01)[1]] # smallest K within 1 point of the best
+      )
+    }
+  )
+  
+  output$ex_scree <- renderPlot(
+    {
+      plot(1:100, 100 * variance[1:100], type = "h", lwd = 3, col = "grey60", ylim = c(0, 100),
+           xlab = "Number of PCs (K)", ylab = "% of variance", main = "Explained variance")
+      lines(1:100, 100 * cum_var[1:100], lwd = 2, col = "#2166ac")
+      abline(h = c(80, 90), lty = 3, col = "grey40")
+      abline(v = K_ex(), col = "red", lty = 2)
+      legend("right", bty = "n", lwd = c(3, 2), col = c("grey60", "#2166ac"),
+             legend = c("each PC", "cumulative"))
+    }
+  )
+  
+  output$ex_err_k <- renderPlot(
+    {
+      plot(1:100, cat_rmse, type = "l", lwd = 2, col = "grey40",
+           xlab = "Number of PCs (K)", ylab = "RMSE per pixel (0-255)", main = "Rebuild error (catalogue)")
+      abline(v = K_ex(), col = "red", lty = 2)
+    }
+  )
+  
+  output$ex_acc_k <- renderPlot(
+    {
+      a <- loo()
+      choice <- k_choice()
+      baseline <- 100 * max(table(csv$category)) / nrow(csv) # always guessing the largest category
+      plot(a$K, 100 * a$accuracy, type = "b", pch = 16, col = "#2166ac", lwd = 2,
+           ylim = c(min(baseline, 100 * a$accuracy) - 5, 100),
+           xlab = "Number of PCs (K)", ylab = "accuracy (%)", main = "Leave-one-out 5-NN accuracy (fixed PCA)")
+      abline(h = baseline, lty = 3, col = "grey40")
+      abline(v = K_ex(), col = "red", lty = 2)
+      points(choice$k_small, 100 * a$accuracy[a$K == choice$k_small], pch = 21, cex = 2.2, lwd = 2, col = "#d95f02")
+      legend("bottomright", bty = "n", pch = c(NA, 21), lty = c(3, NA), col = c("grey40", "#d95f02"),
+             legend = c("largest category only", "suggested K"))
+    }
+  )
+  
+  output$ex_k_summary <- renderUI(
+    {
+      choice <- k_choice()
+      wellPanel(
+        h4(paste("Suggested K =", choice$k_small)),
+        p(paste0("Explained variance passes 80% at K = ", choice$k80, " and 90% at K = ", choice$k90, ".")),
+        p(paste0("Leave-one-out 5-NN accuracy (fixed PCA) is highest at K = ", choice$best_k, " (", round(100 * choice$best_acc, 1),
+                 "%). K = ", choice$k_small, " is the smallest K within 1 point of it, so more PCs add",
+                 " computation but almost no accuracy.")),
+        p("K is chosen with the catalogue only. The final test uses our own shoes, photos the PCA never saw,",
+          "so the same data is not used both to choose K and to evaluate the model. PCA is fixed during catalogue leave-one-out 5-NN evaluation.")
+      )
+    }
+  )
+  
   #end tab2
 
   #tab3 by us
+  our_current_photos <- reactive({
+    if (input$our_mirror) our_mX_mirror else our_mX
+  })
 
-  output$our_gallery <- renderPlot(
-    {
-      par(mfrow = c(ceiling(n_our / 6), 6))
-      for (i in 1:n_our)
-      {
-        if (input$our_mirror == TRUE)
-        {
-          draw(our_mX_mirror[i, ])
-        }
-        else
-        {
-          draw(our_mX[i, ])
-        }
-        title(
-          paste(our_name[i], ":", our_category[i]),
-          cex.main = 1.6
-        )
-      }
-    }
-  )
+  # Reuse one search result per shoe for all outputs.
+  our_results <- reactive({
+    scores <- if (input$our_mirror) our_scores_mirror else our_scores
+    lapply(seq_len(n_our), function(i) search_scores(scores[i, ], input$our_K))
+  })
 
-  our_chosen <- reactive(
-    {
-      i <- which(our_files == input$our_pick)
-      if (input$our_mirror == TRUE)
-      {
-        photo <- our_mX_mirror[i, ]
-      }
-      else
-      {
-        photo <- our_mX[i, ]
-      }
-      list(photo = photo, true_category = our_category[i])
-    }
-  )
+  our_index <- reactive({
+    req(input$our_pick)
+    match(input$our_pick, our_files)
+  })
 
-  our_search <- reactive(
-    {
-      chosen <- our_chosen()
-      result <- shoe_search(chosen$photo, input$our_K, 0)
-      result
-    }
-  )
+  our_search <- reactive({ our_results()[[our_index()]] })
 
-  output$our_photo <- renderPlot(
+  output$our_gallery <- renderPlot({
+    photos <- our_current_photos()
+    par(mfrow = c(ceiling(n_our / 6), 6), mar = c(0.5, 0.5, 2, 0.5))
+    for (i in seq_len(n_our))
     {
-      chosen <- our_chosen()
-      draw(chosen$photo)
+      draw(photos[i, ])
+      title(paste(our_name[i], our_category[i]), cex.main = 0.9)
     }
-  )
+  })
 
-  output$our_best <- renderPlot(
-    {
-      result <- our_search()
-      best <- result$top5[1]
-      
-      draw(mX[best, ])
-      
-      title(
-        paste(
-          "ID",
-          csv$id[best],
-          "-",
-          csv$category[best]
-        ),
-        cex.main = 1.0
-      )
-    }
-  )
+  output$our_photo <- renderPlot({
+    par(mar = c(0, 0, 0, 0))
+    draw(our_current_photos()[our_index(), ])
+  })
 
-  output$our_top5_photos <- renderPlot(
-    {
-      result <- our_search()
-      par(mfrow = c(1, 5))
-      for (i in result$top5)
-      {
-        draw(mX[i, ])
-        title(
-          paste("ID", csv$id[i], "-", csv$category[i]),
-          cex.main = 1.6
-        )
-      }
-    }
-  )
+  output$our_best <- renderPlot({
+    best <- our_search()$top5[1]
+    par(mar = c(0, 0, 2, 0))
+    draw(mX[best, ])
+    title(paste("ID", csv$id[best], "-", csv$category[best]))
+  })
 
-  output$our_top5 <- renderTable(
-    {
-      result <- our_search()
-      result$table
-    }
-  )
+  output$our_prediction_card <- renderUI({
+    pred <- our_search()$prediction
+    actual <- our_category[our_index()]
+    ok <- pred == actual
+    div(style = "background:#f5f5f5; padding:10px; border-radius:6px;",
+        strong(paste("Prediction:", pred, "| Actual:", actual, "|")),
+        span(if (ok) "Correct" else "Incorrect",
+             style = if (ok) "color:#37785d; font-weight:bold;" else "color:#a44c55; font-weight:bold;"))
+  })
 
-  output$our_prediction <- renderText(
-    {
-      result <- our_search()
-      chosen <- our_chosen()
-      
-      prediction <- result$prediction
-      answer <- chosen$true_category
-      
-      paste(
-        "Prediction:", prediction,
-        "| Answer:", answer,
-        "|",
-        ifelse(
-          prediction == answer,
-          "Correct",
-          "Incorrect"
-        )
-      )
-    }
-  )
+  output$our_top5_cards <- renderUI({
+    result <- our_search()
+    div(style = "display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:8px;",
+        lapply(seq_len(5), function(j) {
+          i <- result$top5[j]
+          div(style = paste0("text-align:center; padding:6px; border-radius:6px; ",
+                     if (j == 1) "border:2px solid #337ab7;" else "border:1px solid #ddd;"),
+              strong(paste("#", j)), br(),
+              tags$img(src = paste0("pca_catalogue/", basename(files[i])),
+                       style = "width:100%; max-width:90px;"), br(),
+              strong(csv$category[i]), br(),
+              paste("ID", csv$id[i]), br(),
+              paste("Distance:", result$table$distance[j]))
+        }))
+  })
 
-  # all our shoes at once, with the same K and the same mirror choice
-  our_all_table <- reactive(
-    {
-      prediction <- character(n_our)
-      right_wrong <- character(n_our)
-      for (i in 1:n_our)
-      {
-        if (input$our_mirror == TRUE)
-        {
-          photo <- our_mX_mirror[i, ]
-        }
-        else
-        {
-          photo <- our_mX[i, ]
-        }
-        result <- shoe_search(photo, input$our_K, 0)
-        prediction[i] <- result$prediction
-        if (prediction[i] == our_category[i])
-        {
-          right_wrong[i] <- "Correct"
-        }
-        else
-        {
-          right_wrong[i] <- "Incorrect"
-        }
-      }
-      data.frame(photo = our_files,
-        true = our_category,
-        prediction = prediction,
-        result = right_wrong)
-    }
-  )
+  output$our_match_note <- renderUI({
+    result <- our_search()
+    votes <- table(result$table$category)
+    actual <- our_category[our_index()]
+    p(paste0("Top-5 votes: ", paste(names(votes), votes, sep = " = ", collapse = "; "),
+             ". ", if (result$prediction != actual)
+               "The winning category differs from the actual label. Pose, background or shape may contribute; the votes alone cannot establish the cause."
+             else "The winning category matches the actual label."))
+  })
 
-  output$our_all <- renderTable(
-    {
-      our_all_table()
-    }
-  )
+  our_all_table <- reactive({
+    prediction <- vapply(our_results(), function(x) x$prediction, character(1))
+    data.frame(Photo = our_files, Actual = our_category, Prediction = prediction,
+               Result = ifelse(prediction == our_category, "Correct", "Incorrect"))
+  })
 
-  output$our_score <- renderText(
+  output$our_all <- renderTable({ our_all_table() }, striped = TRUE, spacing = "xs")
+
+  output$our_performance <- renderUI({
+    correct <- sum(our_all_table()$Result == "Correct")
+    fluidRow(
+      column(4, strong("Accuracy"), h3(paste0(round(100 * correct / n_our, 1), "%"))),
+      column(4, strong("Correct"), h3(paste(correct, "/", n_our))),
+      column(4, strong("Incorrect"), h3(paste(n_our - correct, "/", n_our)))
+    )
+  })
+
+  output$our_accuracy_plot <- renderPlot({
+    correct <- sum(our_all_table()$Result == "Correct")
+    pct <- 100 * c(correct, n_our - correct) / n_our
+    par(mar = c(0, 0, 0, 0))
+    pos <- barplot(matrix(pct, ncol = 1), horiz = TRUE, axes = FALSE,
+                   col = c("#6BAF92", "#DF9292"), border = NA, xlim = c(0, 100))
+    for (j in 1:2)
+      if (pct[j] >= 10) text(sum(pct[seq_len(j)]) - pct[j] / 2, pos,
+                              paste0(round(pct[j], 1), "%"))
+  })
+
+  our_confusion <- reactive({
+    results <- our_all_table()
+    cats <- names(cat_cols)
+    table(factor(results$Actual, levels = cats), factor(results$Prediction, levels = cats))
+  })
+
+  output$our_confusion <- renderPlot({
+    cm <- our_confusion()
+    cats <- names(cat_cols)
+    par(mar = c(5, 5, 1, 1))
+    plot(NA, xlim = c(0.5, 4.5), ylim = c(4.5, 0.5), axes = FALSE,
+         xlab = "Predicted", ylab = "Actual", xaxs = "i", yaxs = "i")
+    for (i in 1:4) for (j in 1:4)
     {
-      table_all <- our_all_table()
-      nb_right <- sum(table_all$result == "Correct")
-      paste(
-        nb_right,
-        "out of",
-        n_our,
-        "shoes were correctly classified with K =",
-        input$our_K
-      )
+      fill <- if (cm[i, j] == 0) "#f5f5f5" else if (i == j) "#B9DDCC" else "#EBC1C5"
+      rect(j - 0.5, i - 0.5, j + 0.5, i + 0.5, col = fill, border = "white")
+      text(j, i, cm[i, j])
     }
-  )
+    axis(1, at = 1:4, labels = cats, las = 2, tick = FALSE, cex.axis = 0.8)
+    axis(2, at = 1:4, labels = cats, las = 1, tick = FALSE, cex.axis = 0.8)
+  })
+
+  output$our_error_note <- renderUI({
+    cm <- our_confusion()
+    diag(cm) <- 0
+    if (sum(cm) == 0) return(p("No misclassifications at these settings."))
+    ij <- which(cm == max(cm), arr.ind = TRUE)
+    pairs <- paste(rownames(cm)[ij[, 1]], "as", colnames(cm)[ij[, 2]])
+    p(paste0("Most frequent error: ", paste(pairs, collapse = "; "),
+             " (", max(cm), " each). This describes errors in our small photo set, not population accuracy."))
+  })
+
+  our_curves <- reactive({
+    if (is.null(our_curve_cache))
+    {
+      our_curve_cache <<- data.frame(K = our_K_grid,
+        Original = our_accuracy_curve(our_scores),
+        Mirrored = our_accuracy_curve(our_scores_mirror))
+    }
+    our_curve_cache
+  })
+
+  output$our_k_plot <- renderPlot({
+    a <- our_curves()
+    par(mar = c(4, 4, 1, 1))
+    plot(a$K, a$Original, type = "b", pch = 16, col = "#508C9C", lwd = 2,
+         ylim = c(0, 100), xlab = "Number of PCs (K)", ylab = "Accuracy (%)")
+    lines(a$K, a$Mirrored, type = "b", pch = 17, col = "#9276B4", lwd = 2)
+    abline(v = input$our_K, lty = 2, col = "grey50")
+    legend("topright", c("Original", "Mirrored"), col = c("#508C9C", "#9276B4"),
+           pch = c(16, 17), lty = 1, bty = "n")
+  })
+
+  our_mirror_compare <- reactive({
+    current <- sum(our_all_table()$Result == "Correct")
+    other <- if (input$our_mirror) our_scores else our_scores_mirror
+    pred <- vapply(seq_len(n_our), function(i)
+      search_scores(other[i, ], input$our_K)$prediction, character(1))
+    other_correct <- sum(pred == our_category)
+    counts <- if (input$our_mirror) c(other_correct, current) else c(current, other_correct)
+    setNames(100 * counts / n_our, c("Original", "Mirrored"))
+  })
+
+  output$our_mirror_plot <- renderPlot({
+    a <- our_mirror_compare()
+    par(mar = c(4, 4, 1, 1))
+    pos <- barplot(a, col = c("#508C9C", "#9276B4"), border = NA,
+                   ylim = c(0, 110), ylab = "Accuracy (%)")
+    text(pos, a + 4, paste0(round(a, 1), "%"))
+  })
+
+  output$our_mirror_summary <- renderText({
+    a <- our_mirror_compare()
+    paste0("K = ", input$our_K, ": mirroring changes accuracy by ",
+           round(a[2] - a[1], 1), " percentage points on our ", n_our, " photos.")
+  })
 
   #end tab3
 
+
   #tab4 by us
   
-  observeEvent(
+    observeEvent(
     input$month_all,
     {
       updateCheckboxGroupInput(
@@ -1291,7 +2207,7 @@ server <- function(input, output, session) {
       result <- bike_by_group(data, input$d1_group)
       values <- result[[input$d1_measure]] # result[["daily"]] is the same as result$daily
       barplot(values, names.arg = result$group, col = "#2AA3FF",
-        main = paste(input$d1_measure, "by", input$d1_group))
+        main = paste(measure_names[input$d1_measure], "by", input$d1_group))
     }
   )
 
@@ -1319,7 +2235,167 @@ server <- function(input, output, session) {
     }
   )
 
+  output$weekend_plot <- renderPlot(
+    {
+      req(input$d1w_month) # at least one month must be checked
+      # all weekdays and all hours, only the years and months come from the filters of this sub-tab
+      data <- bike_filter(input$d1w_year, input$d1w_month, week_days, c(0, 23))
+      weekend <- data$weekday %in% c("Saturday", "Sunday") # TRUE for Saturday and Sunday
+      data_week <- data[!weekend, ]
+      data_end <- data[weekend, ]
+      # total for each hour divided by the number of days = average for one day
+      mean_week <- sum_by(data_week, "hour", 0:23) / length(unique(data_week$date))
+      mean_end <- sum_by(data_end, "hour", 0:23) / length(unique(data_end$date))
+      plot(0:23, mean_week, type = "b", lty = 1, col = "#2AA3FF", ylim = range(c(mean_week, mean_end)),
+        xlab = "Hour", ylab = "Average rentals in one day", main = "Rentals by hour: weekday vs weekend")
+      lines(0:23, mean_end, type = "b", lty = 2, col = "orange")
+      legend("topleft", legend = c("Weekday (Mon-Fri)", "Weekend (Sat-Sun)"),
+        lty = c(1, 2), col = c("#2AA3FF", "orange"))
+    }
+  )
+
+  output$bike_air_month_plot <- renderPlot(
+    {
+      month_pm25 <- tapply(bike_air$pm25, bike_air$month, mean) # 12 means, January to December
+      month_rentals <- tapply(bike_air$rental_count, bike_air$month, mean)
+      par(mar = c(5, 5, 3, 5)) # space on the right for the second axis
+      # 1. bikes, with the axis on the left
+      plot(1:12, month_rentals, type = "b", pch = 16, lwd = 2, col = "#2AA3FF",
+        ylim = c(min(month_rentals), max(month_rentals) * 1.15), # space at the top for the legend
+        xaxt = "n", xlab = "Month", ylab = "Mean rentals in one day",
+        main = "Bikes and PM2.5, month by month (2020-2025)")
+      axis(1, at = 1:12, labels = month.abb) # Jan, Feb, ... instead of 1, 2, ...
+      # 2. PM2.5 on the same graph, with its own axis on the right
+      par(new = TRUE) # the next plot is drawn on top of the first one
+      plot(1:12, month_pm25, type = "b", pch = 16, lwd = 2, col = "orange",
+        ylim = c(min(month_pm25), max(month_pm25) * 1.15), axes = FALSE, xlab = "", ylab = "")
+      axis(4) # axis on the right side
+      mtext("Mean PM2.5 (µg/m³)", side = 4, line = 3) # name of the right axis
+      legend("top", legend = c("Bike rentals (left axis)", "PM2.5 (right axis)"), col = c("#2AA3FF", "orange"),
+        lwd = 2, pch = 16, horiz = TRUE, bty = "n")
+    }
+  )
+
+  output$bike_air_plot <- renderPlot(
+    {
+      if (input$d1_season)
+      {
+        # gap between each day and the mean of its month (ave gives the mean of the month of each line)
+        x <- bike_air$pm25 - ave(bike_air$pm25, bike_air$period)
+        y <- bike_air$rental_count - ave(bike_air$rental_count, bike_air$period)
+        x_name <- "PM2.5 compared to the mean of its month (µg/m³)"
+        y_name <- "Rentals compared to the mean of its month"
+      }
+      else
+      {
+        x <- bike_air$pm25
+        y <- bike_air$rental_count
+        x_name <- "PM2.5 (µg/m³)"
+        y_name <- "Rentals in one day"
+      }
+      model <- lm(y ~ x) # linear regression: the straight line closest to all the points
+      slope <- coef(model)[2] # rentals gained (or lost) when PM2.5 goes up by 1
+      plot(x, y, pch = 16, col = adjustcolor("#2AA3FF", 0.3), xlab = x_name, ylab = y_name,
+        main = paste("Slope =", round(slope), "rentals per 1 µg/m³ of PM2.5"))
+      abline(model, col = "orange", lwd = 3) # draw the regression line
+    }
+  )
+
   #end tab4
+
+  #tab5 by us
+
+  output$d2_preview <- renderTable(
+    {
+      days <- paste0(input$d2_pollutant, "_", years, "0101") # ex: "pm25_20200101", ..., "pm25_20250101"
+      result <- air[1:10, c("name", days)] # first 10 stations, 1 January of each year
+      for (i in 2:ncol(result))
+      {
+        result[, i] <- as.character(result[, i]) # 23 stays "23" and 0.0151 stays "0.0151"
+      }
+      names(result) <- c("Station", paste("1 Jan", years))
+      result
+    }
+  )
+
+  output$d2_extremes <- renderTable(
+    {
+      daily <- air_daily(input$d2_pollutant)
+      high <- daily[which.max(daily$value), ] # the line of the highest day
+      low <- daily[which.min(daily$value), ] # the line of the lowest day
+      result <- data.frame(
+        Day = c("Most polluted day", "Least polluted day"),
+        Date = as.character(c(high$date, low$date)),
+        Value = as.character(signif(c(high$value, low$value), 3)) # 3 significant digits: 95.4 or 0.0312
+      )
+      result
+    }
+  )
+
+  output$d2_month_plot <- renderPlot(
+    {
+      daily <- air_daily(input$d2_pollutant)
+      mean_all <- mean_by(daily, "month", 1:12) # mean of the 6 years
+      # one line of 12 monthly means for each year
+      values <- matrix(0, nrow = length(years), ncol = 12)
+      for (i in 1:length(years))
+      {
+        values[i, ] <- mean_by(daily[daily$year == years[i], ], "month", 1:12)
+      }
+      colors <- colorRampPalette(c("lightblue", "darkblue"))(length(years)) # light = 2020, dark = 2025
+      plot(1:12, mean_all, type = "l", lwd = 3, col = "black", ylim = c(min(values), max(values) * 1.3),
+        xaxt = "n", xlab = "Month", ylab = pollutant_name(input$d2_pollutant),
+        main = paste("Monthly mean of", pollutant_name(input$d2_pollutant)))
+      axis(1, at = 1:12, labels = month.abb) # Jan, Feb, ... instead of 1, 2, ...
+      for (i in 1:length(years))
+      {
+        lines(1:12, values[i, ], col = colors[i])
+      }
+      legend("top", legend = c("Mean", years), col = c("black", colors), lwd = c(3, rep(1, length(years))),
+        horiz = TRUE, bty = "n", cex = 0.9)
+    }
+  )
+
+  output$d2_weekday_plot <- renderPlot(
+    {
+      daily <- air_daily(input$d2_pollutant)
+      values <- mean_by(daily, "day", 1:7) # Monday to Sunday
+      barplot(values, names.arg = week_days, col = c(rep("#2AA3FF", 5), "orange", "orange"),
+        ylab = pollutant_name(input$d2_pollutant),
+        main = paste("Mean of", pollutant_name(input$d2_pollutant), "by day of the week"))
+    }
+  )
+
+  output$d2_station_plot <- renderPlot(
+    {
+      columns <- air_columns(input$d2_pollutant)
+      means <- rowMeans(air[, columns]) # mean of each station (= each line) over the 6 years
+      o <- order(means) # from the cleanest to the most polluted
+      colors <- ifelse(air$road[o], "orange", "#2AA3FF") # orange for the road stations
+      par(mar = c(5, 13, 3, 1)) # big left margin for the station names
+      barplot(means[o], names.arg = air$name[o], horiz = TRUE, las = 1, col = colors, cex.names = 0.85,
+        xlab = pollutant_name(input$d2_pollutant),
+        main = paste("Mean of", pollutant_name(input$d2_pollutant), "by station, 2020-2025"))
+      legend("bottomright", legend = c("Next to a big road", "Other station"), fill = c("orange", "#2AA3FF"))
+    }
+  )
+
+  output$d2_correlation <- renderTable(
+    {
+      X <- as.matrix(air[, air_columns(input$d2_pollutant)]) # 49 stations x 2192 days
+      r <- cor(t(X)) # correlation between each pair of stations (49 x 49), t() puts the days in rows
+      pairs <- r[upper.tri(r)] # each pair only once (the table is symmetric)
+      low <- which(r == min(r), arr.ind = TRUE)[1, ] # row and column of the lowest correlation
+      result <- data.frame(
+        Measure = c("Mean correlation between two stations", "Lowest correlation between two stations"),
+        Value = as.character(round(c(mean(pairs), min(pairs)), 2)),
+        Stations = c("all 1,176 pairs", paste(air$name[low[1]], "and", air$name[low[2]]))
+      )
+      result
+    }
+  )
+
+  #end tab5
 
 
 

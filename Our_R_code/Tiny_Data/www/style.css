@@ -1,0 +1,55 @@
+html { font-size: 16px; }
+body { font-family: -apple-system, "Segoe UI", Arial, sans-serif; font-size: 15px; color: #212529; background: #f7f8fa; }
+a { color: #1f3a68; }
+
+.navbar { background: #fff; border: none; border-bottom: 1px solid #e3e6ea; }
+.navbar-brand { color: #1f3a68 !important; font-weight: 700; }
+.navbar .nav > li.active > a { color: #1f3a68 !important; background: none !important; border-bottom: 3px solid #1f3a68; }
+
+.nav-tabs { border: none; margin-bottom: 16px; }
+.nav-tabs > li > a, .nav-pills > li > a { border: none !important; border-radius: 20px !important; color: #6c757d; }
+.nav-tabs > li.active > a, .nav-tabs > li.active > a:hover, .nav-tabs > li.active > a:focus,
+.nav-pills > li.active > a, .nav-pills > li.active > a:hover, .nav-pills > li.active > a:focus { background: #1f3a68 !important; color: #fff !important; }
+
+.well, .summary-box, .kpi, .shoe-card, .catalogue-btn, details {
+  background: #fff; border: 1px solid #e3e6ea; border-radius: 10px; box-shadow: 0 1px 3px rgba(0,0,0,0.08);
+}
+.well, .summary-box { padding: 16px; margin-bottom: 16px; }
+.summary-box { border-top: 4px solid #1f3a68; }
+.btn { border-radius: 8px; }
+
+.result-box { background: #e8eef7; border-left: 5px solid #1f3a68; border-radius: 10px; padding: 14px 18px; margin-bottom: 16px; }
+.result-box h3, .result-box h4 { margin: 0 0 4px; }
+.label-small { font-size: 0.85rem; color: #6c757d; margin-bottom: 4px; }
+
+.tag-ok, .tag-bad, .tag-unknown { padding: 4px 12px; border-radius: 12px; font-size: 1.1rem; }
+.tag-ok { background: #ebfbee; color: #2b8a3e; }
+.tag-bad { background: #fff5f5; color: #c92a2a; }
+.tag-unknown { background: #f1f3f5; color: #6c757d; }
+
+.kpi-row, .shoe-row { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 16px; }
+.kpi { flex: 1 1 140px; padding: 14px 16px; }
+.kpi-value { font-size: 1.6rem; font-weight: 700; color: #1f3a68; }
+.kpi-label { font-size: 0.85rem; color: #6c757d; }
+
+.shoe-card { flex: 1 1 130px; max-width: 180px; padding: 8px; text-align: center; }
+.shoe-card.best { border: 2px solid #1f3a68; }
+.shoe-card img { width: 100%; height: 120px; object-fit: contain; }
+.shoe-rank { font-weight: 700; color: #6c757d; margin-bottom: 6px; }
+.shoe-card.best .shoe-rank { color: #1f3a68; }
+.shoe-meta { font-size: 0.85rem; color: #6c757d; }
+
+.selected-photo { display: block; width: 100%; max-width: 140px; margin: 8px auto; border-radius: 6px; }
+.selected-caption { text-align: center; }
+
+.catalogue-grid { display: grid; grid-template-columns: repeat(6, 1fr); gap: 8px; }
+.catalogue-btn { padding: 8px; cursor: pointer; }
+.catalogue-btn img { width: 100%; max-width: 96px; display: block; margin: auto; }
+.catalogue-btn.selected { border: 2px solid #1f3a68; }
+.catalogue-btn.found { border: 3px solid #1f3a68; background: #e8eef7; }
+.catalogue-id { color: #6c757d; font-size: 0.8rem; }
+
+details { padding: 10px 16px; margin-bottom: 10px; }
+summary { cursor: pointer; font-weight: 600; color: #1f3a68; }
+
+.irs--shiny .irs-bar, .irs--shiny .irs-single, .irs--shiny .irs-from, .irs--shiny .irs-to { background: #1f3a68; border-color: #1f3a68; }
