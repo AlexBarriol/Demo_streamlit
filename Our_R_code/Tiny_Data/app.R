@@ -2206,7 +2206,7 @@ server <- function(input, output, session) {
       data <- d1_data()
       result <- bike_by_group(data, input$d1_group)
       values <- result[[input$d1_measure]] # result[["daily"]] is the same as result$daily
-      barplot(values, names.arg = result$group, col = "steelblue",
+      barplot(values, names.arg = result$group, col = "#2AA3FF",
         main = paste(measure_names[input$d1_measure], "by", input$d1_group))
     }
   )
@@ -2226,12 +2226,12 @@ server <- function(input, output, session) {
       data2 <- bike[bike$date == input$compare_date2, ]
       total1 <- sum_by(data1, "hour", 0:23)
       total2 <- sum_by(data2, "hour", 0:23)
-      plot(0:23, total1, type = "b", lty = 1, col = "blue", ylim = range(c(total1, total2)),
+      plot(0:23, total1, type = "b", lty = 1, col = "#2AA3FF", ylim = range(c(total1, total2)),
         xlab = "Hour", ylab = "Number of rentals")
       lines(0:23, total2, type = "b", lty = 2, col = "orange")
       legend("topleft",
         legend = c(as.character(input$compare_date1), as.character(input$compare_date2)),
-        lty = c(1, 2), col = c("blue", "orange"))
+        lty = c(1, 2), col = c("#2AA3FF", "orange"))
     }
   )
 
@@ -2246,11 +2246,11 @@ server <- function(input, output, session) {
       # total for each hour divided by the number of days = average for one day
       mean_week <- sum_by(data_week, "hour", 0:23) / length(unique(data_week$date))
       mean_end <- sum_by(data_end, "hour", 0:23) / length(unique(data_end$date))
-      plot(0:23, mean_week, type = "b", lty = 1, col = "blue", ylim = range(c(mean_week, mean_end)),
+      plot(0:23, mean_week, type = "b", lty = 1, col = "#2AA3FF", ylim = range(c(mean_week, mean_end)),
         xlab = "Hour", ylab = "Average rentals in one day", main = "Rentals by hour: weekday vs weekend")
       lines(0:23, mean_end, type = "b", lty = 2, col = "orange")
       legend("topleft", legend = c("Weekday (Mon-Fri)", "Weekend (Sat-Sun)"),
-        lty = c(1, 2), col = c("blue", "orange"))
+        lty = c(1, 2), col = c("#2AA3FF", "orange"))
     }
   )
 
@@ -2260,7 +2260,7 @@ server <- function(input, output, session) {
       month_rentals <- tapply(bike_air$rental_count, bike_air$month, mean)
       par(mar = c(5, 5, 3, 5)) # space on the right for the second axis
       # 1. bikes, with the axis on the left
-      plot(1:12, month_rentals, type = "b", pch = 16, lwd = 2, col = "steelblue",
+      plot(1:12, month_rentals, type = "b", pch = 16, lwd = 2, col = "#2AA3FF",
         ylim = c(min(month_rentals), max(month_rentals) * 1.15), # space at the top for the legend
         xaxt = "n", xlab = "Month", ylab = "Mean rentals in one day",
         main = "Bikes and PM2.5, month by month (2020-2025)")
@@ -2271,7 +2271,7 @@ server <- function(input, output, session) {
         ylim = c(min(month_pm25), max(month_pm25) * 1.15), axes = FALSE, xlab = "", ylab = "")
       axis(4) # axis on the right side
       mtext("Mean PM2.5 (µg/m³)", side = 4, line = 3) # name of the right axis
-      legend("top", legend = c("Bike rentals (left axis)", "PM2.5 (right axis)"), col = c("steelblue", "orange"),
+      legend("top", legend = c("Bike rentals (left axis)", "PM2.5 (right axis)"), col = c("#2AA3FF", "orange"),
         lwd = 2, pch = 16, horiz = TRUE, bty = "n")
     }
   )
@@ -2295,7 +2295,7 @@ server <- function(input, output, session) {
       }
       model <- lm(y ~ x) # linear regression: the straight line closest to all the points
       slope <- coef(model)[2] # rentals gained (or lost) when PM2.5 goes up by 1
-      plot(x, y, pch = 16, col = adjustcolor("steelblue", 0.3), xlab = x_name, ylab = y_name,
+      plot(x, y, pch = 16, col = adjustcolor("#2AA3FF", 0.3), xlab = x_name, ylab = y_name,
         main = paste("Slope =", round(slope), "rentals per 1 µg/m³ of PM2.5"))
       abline(model, col = "orange", lwd = 3) # draw the regression line
     }
@@ -2360,7 +2360,7 @@ server <- function(input, output, session) {
     {
       daily <- air_daily(input$d2_pollutant)
       values <- mean_by(daily, "day", 1:7) # Monday to Sunday
-      barplot(values, names.arg = week_days, col = c(rep("steelblue", 5), "orange", "orange"),
+      barplot(values, names.arg = week_days, col = c(rep("#2AA3FF", 5), "orange", "orange"),
         ylab = pollutant_name(input$d2_pollutant),
         main = paste("Mean of", pollutant_name(input$d2_pollutant), "by day of the week"))
     }
@@ -2371,12 +2371,12 @@ server <- function(input, output, session) {
       columns <- air_columns(input$d2_pollutant)
       means <- rowMeans(air[, columns]) # mean of each station (= each line) over the 6 years
       o <- order(means) # from the cleanest to the most polluted
-      colors <- ifelse(air$road[o], "orange", "steelblue") # orange for the road stations
+      colors <- ifelse(air$road[o], "orange", "#2AA3FF") # orange for the road stations
       par(mar = c(5, 13, 3, 1)) # big left margin for the station names
       barplot(means[o], names.arg = air$name[o], horiz = TRUE, las = 1, col = colors, cex.names = 0.85,
         xlab = pollutant_name(input$d2_pollutant),
         main = paste("Mean of", pollutant_name(input$d2_pollutant), "by station, 2020-2025"))
-      legend("bottomright", legend = c("Next to a big road", "Other station"), fill = c("orange", "steelblue"))
+      legend("bottomright", legend = c("Next to a big road", "Other station"), fill = c("orange", "#2AA3FF"))
     }
   )
 
